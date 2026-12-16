@@ -145,3 +145,12 @@ in the fixture. It excludes test drivers, non-Zig files and code the compiler
 does not emit. It cannot establish branch, input-space or proof coverage.
 The instrumenter is specific to the pinned compiler's textual IR.
 Run `bash test-filters.sh` for the jq normalization and inventory fixtures.
+
+## Quickpack integration
+
+Install with `qpk add github:davidtai/metalean@<commit>`. The generic API remains
+in `root.zig`. The optional [Quicksilver profile](quicksilver.zig) owns the
+source selectors and expression bindings for this language. Compile it from
+the resolved package directory with `zig build-exe quicksilver.zig`.
+It emits a Lean fragment, source links and the ordered source spans used
+by the consumer for drift detection. No QuickLean checkout is required.
