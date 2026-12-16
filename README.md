@@ -103,7 +103,7 @@ all such leaves. The default null table is for trusted input only. It emits
 raw reference names and projects subscripts onto their base identifiers,
 discarding the index. Review cast, member and call bindings separately.
 
-## A cross-language proof
+## A cross-language proof within Quicksilver
 
 In [Quicksilver’s pinned RMSNorm example](https://github.com/quicksilver-ai/quicksilver/blob/b7abd96319aa35040b9acaef693778816994d37e/packages/quicklean/QuicksilverProofs/MathOrder.lean#L98-L105),
 the consumer maps a Zig BF16 round trip and a Metal conversion to the same
@@ -114,6 +114,14 @@ Zig reference and checks an independent scalar formula. Moving the
 conversion outside the final multiply changes the term. Lean checks this
 ordering with abstract operations. GPU arithmetic and the choice of
 bindings need separate validation.
+
+Both sources belong to Quicksilver. The Zig function is its executable
+reference, and the Metal assignments are from its own kernel. Separately,
+the project pins upstream MLX source files by digest and compares Lean
+models. The longer-term goal is to extract corresponding branches and
+arithmetic from both MLX and Quicksilver and prove that the same inputs
+select equivalent computations. The RMSNorm theorem covers only the
+Quicksilver expressions above.
 
 ## Inventory
 
