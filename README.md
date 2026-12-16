@@ -1,4 +1,4 @@
-# zigmetal
+# metalean
 
 A Zig 0.17.1 library for lowering ordinary and overloaded binary arithmetic
 from the Apple Metal compiler's Clang JSON AST to Lean 4 terms.
@@ -7,7 +7,7 @@ of an abstract Lean operator record named `op`. Operand order is preserved.
 This checks expression structure only. Rounding, contraction and memory
 semantics require separate contracts.
 
-Call `try zigmetal.arithmetic(arena, node, lower)` from your expression visitor.
+Call `try metalean.arithmetic(arena, node, lower)` from your expression visitor.
 Nodes supply `kind`, `op`, `name` and `children`. The callback lowers each operand
 to a Lean term and handles recursion, casts and domain-specific leaves.
 Only use validated identifiers. Unsupported binary operators and malformed arity fail.
