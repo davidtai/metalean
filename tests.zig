@@ -12,6 +12,7 @@ fn leaf(node: Node) []const u8 {
 test "ordinary and overloaded arithmetic preserve operand order" {
     const a = std.testing.allocator;
     const args = [_]Node{ .{ .name = "operator-" }, .{ .name = "x" }, .{ .name = "y" } };
+    try std.testing.expectError(error.UnsupportedNode, arithmetic(a, args[0], leaf));
     var n = Node{ .kind = "BinaryOperator", .op = "-", .children = args[1..] };
     const term = try arithmetic(a, n, leaf);
     defer a.free(term);
