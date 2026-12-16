@@ -25,3 +25,15 @@ xcrun -sdk macosx metal -std=metal3.2 -fsyntax-only -Xclang -ast-dump=json kerne
 Use the appropriate Metal standard for your file. Set base to the byte length
 of an injected prefix to exclude the prefix and rebase the remaining offsets.
 Template instantiations can share source spans.
+
+## Test coverage
+
+Run `zig test tests.zig` and `ruby coverage.rb` with Zig 0.17.1 and Ruby.
+The second command fails below 95% for each measured Zig source. It
+instruments emitted Debug LLVM instructions using their source locations,
+links a temporary line recorder and runs the resulting program. It needs
+no debugger permissions. This is a line metric for the instantiated code
+in the fixture. It excludes test drivers, non-Zig files and code the compiler
+does not emit. It cannot establish branch, input-space or proof coverage.
+The instrumenter is specific to the pinned compiler's textual IR.
+Run `bash test-filters.sh` for the jq normalization and inventory fixtures.
