@@ -1,5 +1,7 @@
 # Classify the Clang kinds emitted by inventory.jq. Consumers refine calls.
 module MetaLean
+  EXTENSION = '.metal'
+
   def self.category(kind, op)
     case kind
     when 'IfStmt','SwitchStmt','ConditionalOperator','CaseStmt','DefaultStmt' then 'branch'
@@ -20,5 +22,13 @@ module MetaLean
       nil
     else 'unknown'
     end
+  end
+
+  def self.classify(kind, op, text)
+    group = category(kind, op)
+    return group unless group == 'call'
+    callee = text.split('(', 2).first.to_s.strip
+    return 'cast' if callee.match?(/(?:^|::)(?:as_type|static_cast|reinterpret_cast|const_cast|bit_cast)(?:<|$)/)
+    group
   end
 end
