@@ -10,3 +10,6 @@ end
 {'='=>'assignment','&&'=>'predicate','+'=>'arithmetic'}.each do |op, expected|
   abort op unless MetaLean.category('BinaryOperator', op) == expected
 end
+require_relative 'quicksilver'
+abort unless MetaLean.source_path('demo.metal').end_with?(MetaLean::EXTENSION)
+abort unless MetaLean.classify('CallExpr', nil, 'checkedCast(x)') == 'cast'
