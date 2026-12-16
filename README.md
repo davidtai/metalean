@@ -1,2 +1,3 @@
-# zigmetal
-Compiler AST frontend and Lean expression library for zigmetal
+# metalean
+
+Metal compiler AST frontend and Lean expression library.
