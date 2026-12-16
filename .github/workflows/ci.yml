@@ -31,3 +31,4 @@ jobs:
       - run: zig test tests.zig
       - run: ruby coverage.rb
       - run: bash test-filters.sh
+      - run: ruby test-category.rb
