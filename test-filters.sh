@@ -137,6 +137,30 @@ fixture="$functor_fixture" bash dump.sh --instantiate '/*inst*/' --select '["MyE
   length == 1 and .[0].name == "MyExp" and .[0].start == 21
 ' >/dev/null
 
+# Test qualified Class::method selection on ClassTemplateDecl (primary & instantiated) and CXXRecordDecl.
+cls_fixture='{"kind":"TranslationUnitDecl","inner":[
+  {"kind":"ClassTemplateDecl","name":"GemvKernel","inner":[
+    {"kind":"CXXRecordDecl","name":"GemvKernel","completeDefinition":true,"inner":[
+      {"kind":"CXXMethodDecl","name":"run","range":{"begin":{"offset":60},"end":{"offset":70,"tokLen":1}},"inner":[{"kind":"CompoundStmt"}]}
+    ]},
+    {"kind":"ClassTemplateSpecializationDecl","name":"GemvKernel","completeDefinition":true,"inner":[
+      {"kind":"CXXMethodDecl","name":"run","range":{"begin":{"offset":75},"end":{"offset":85,"tokLen":1}},"inner":[{"kind":"CompoundStmt"}]}
+    ]}
+  ]},
+  {"kind":"CXXRecordDecl","name":"PlainHelper","completeDefinition":true,"inner":[
+    {"kind":"CXXMethodDecl","name":"step","range":{"begin":{"offset":90},"end":{"offset":99,"tokLen":1}},"inner":[{"kind":"CompoundStmt"}]}
+  ]}
+]}'
+fixture="$cls_fixture" bash dump.sh --select '["GemvKernel::run","PlainHelper::step"]' "$tmp/src.metal" | jq -s -e '
+  length == 2 and .[0].name == "GemvKernel::run" and .[0].start == 60 and .[1].name == "PlainHelper::step" and .[1].start == 90
+' >/dev/null
+fixture="$cls_fixture" bash dump.sh --instantiate '/*inst*/' --select '["GemvKernel::run"]' "$tmp/src.metal" | jq -s -e '
+  length == 1 and .[0].name == "GemvKernel::run" and .[0].start == 75
+' >/dev/null
+fixture="$cls_fixture" bash dump.sh --templates-only --select '["GemvKernel::run","PlainHelper::step"]' "$tmp/src.metal" | jq -s -e '
+  length == 1 and .[0].name == "GemvKernel::run" and .[0].start == 60
+' >/dev/null
+
 printf 'float y = a * b;\n' > "$tmp/in.metal"
 bash mutate.sh "$tmp/in.metal" 'a * b' 'b * a' "$tmp/out.metal"
 [[ $(cat "$tmp/out.metal") == 'float y = b * a;' ]]

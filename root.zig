@@ -24,6 +24,8 @@ fn exprOperator(sym: S) !S {
     for ([_][2][]const u8{
         .{ "==", "eq" }, .{ "!=", "ne" }, .{ "<", "lt" }, .{ "<=", "le" },
         .{ ">", "gt" }, .{ ">=", "ge" }, .{ "&&", "and_" }, .{ "||", "or_" },
+        .{ "&", "bitAnd" }, .{ "|", "bitOr" }, .{ "^", "bitXor" },
+        .{ "<<", "shl" }, .{ ">>", "shr" }, .{ "%", "mod" },
     }) |p| {
         if (std.mem.eql(u8, sym, p[0])) return p[1];
     }
@@ -62,7 +64,11 @@ pub const Node = struct {
 
     pub fn strip(n: Node) !Node {
         var a = n;
-        while (a.is("ParenExpr") or a.is("ImplicitCastExpr")) a = try a.only();
+        while (a.is("ParenExpr") or a.is("ImplicitCastExpr") or
+            a.is("SubstNonTypeTemplateParmExpr") or a.is("ConstantExpr"))
+        {
+            a = try a.only();
+        }
         return a;
     }
 
@@ -142,6 +148,8 @@ pub const Rule = struct {
     requires_ref: ?S = null,
     excludes_ref: ?S = null,
     case_label: ?S = null,
+    if_cond: ?S = null,
+    if_else: bool = false,
 };
 
 pub fn rule(lhs: S, op: S, name: S, args: S) Rule {
@@ -215,6 +223,7 @@ pub const Context = struct {
         if (n.is("UnaryOperator")) {
             if (eq(n.op, "-")) return ctx.apply("neg", try ctx.expr(try n.only()));
             if (eq(n.op, "!")) return ctx.apply("not", try ctx.expr(try n.only()));
+            if (eq(n.op, "~")) return ctx.apply("bitNot", try ctx.expr(try n.only()));
             return error.UnsupportedOperator;
         }
         if (n.is("ConditionalOperator")) {
@@ -278,6 +287,21 @@ pub const Context = struct {
             for (n.children) |c| try ctx.visit(c, r, result);
             return;
         }
+        if (r.if_cond) |cond| {
+            if (n.is("IfStmt") and n.children.len >= 2 and eq(try ctx.compact(n.children[0]), cond)) {
+                var inner_rule = r;
+                inner_rule.if_cond = null;
+                inner_rule.if_else = false;
+                if (r.if_else) {
+                    if (n.children.len >= 3) try ctx.visit(n.children[2], inner_rule, result);
+                } else {
+                    try ctx.visit(n.children[1], inner_rule, result);
+                }
+                return;
+            }
+            for (n.children) |c| try ctx.visit(c, r, result);
+            return;
+        }
         for (n.children) |c| try ctx.visit(c, r, result);
         const rhs = if (eq(r.op, "return")) blk: {
             if (!n.is("ReturnStmt")) return;
@@ -297,13 +321,12 @@ pub const Context = struct {
         if (r.requires_ref) |ref| if (!rhs.refers(ref)) return;
         if (r.excludes_ref) |ref| if (rhs.refers(ref)) return;
         var term = try ctx.expr(rhs);
-        const compound = eq(r.op, "+=") or eq(r.op, "*=");
-        if (compound) {
-            const field: S = if (eq(r.op, "+=")) "add" else "mul";
+        const compound_field: ?S = if (eq(r.op, "+=")) "add" else if (eq(r.op, "-=")) "sub" else if (eq(r.op, "*=")) "mul" else if (eq(r.op, "/=")) "div" else null;
+        if (compound_field) |field| {
             term = try std.fmt.allocPrint(ctx.allocator, "(op.{s} {s} {s})", .{ field, try ctx.expr(n.children[0]), term });
         }
         if (result.term) |old| if (!eq(old, term)) return error.InconsistentSites;
-        const site = if (compound) n else inner;
+        const site = if (compound_field != null) n else inner;
         _ = try site.text(ctx.source);
         if (ctx.record) |record| record(site.start, site.stop, r.name);
         result.term = term;
