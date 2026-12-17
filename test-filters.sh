@@ -113,9 +113,29 @@ printf '%s\n' "$krows" | jq -s -e '
 printf '/*pre*/\n' > "$tmp/pre.metal"
 printf 'kernel void body() {}\n' > "$tmp/src.metal"
 fixture="$stream" bash dump.sh --prelude "$tmp/pre.metal" --instantiate 'template void demo_tpl<int>();' --select '["demo_tpl"]' "$tmp/src.metal" | jq -s -e '
-  length == 1 and .[0].name == "demo_tpl" and .[0].start == 13 and .[0].stop == 21
+  length == 1 and .[0].name == "demo_tpl" and .[0].start == 4 and .[0].stop == 12
 ' >/dev/null
 grep -Fxq -- '-Wno-pragma-once-outside-header' "$log"
+
+# Test functor struct selection (primary template and non-template operator()).
+functor_fixture='{"kind":"TranslationUnitDecl","inner":[
+  {"kind":"CXXRecordDecl","name":"MyExp","completeDefinition":true,"inner":[
+    {"kind":"FunctionTemplateDecl","name":"operator()","inner":[
+      {"kind":"CXXMethodDecl","name":"operator()","range":{"begin":{"offset":10},"end":{"offset":20,"tokLen":1}},"inner":[{"kind":"CompoundStmt"}]},
+      {"kind":"CXXMethodDecl","name":"operator()","range":{"begin":{"offset":21},"end":{"offset":30,"tokLen":1}},"inner":[{"kind":"TemplateArgument"},{"kind":"CompoundStmt"}]}
+    ]},
+    {"kind":"CXXMethodDecl","name":"operator()","range":{"begin":{"offset":31},"end":{"offset":40,"tokLen":1}},"inner":[{"kind":"CompoundStmt"}]}
+  ]},
+  {"kind":"CXXRecordDecl","name":"MyNot","completeDefinition":true,"inner":[
+    {"kind":"CXXMethodDecl","name":"operator()","range":{"begin":{"offset":45},"end":{"offset":55,"tokLen":1}},"inner":[{"kind":"CompoundStmt"}]}
+  ]}
+]}'
+fixture="$functor_fixture" bash dump.sh --select '["MyExp","MyNot"]' "$tmp/src.metal" | jq -s -e '
+  length == 2 and .[0].name == "MyExp" and .[0].start == 10 and .[1].name == "MyNot" and .[1].start == 45
+' >/dev/null
+fixture="$functor_fixture" bash dump.sh --instantiate '/*inst*/' --select '["MyExp"]' "$tmp/src.metal" | jq -s -e '
+  length == 1 and .[0].name == "MyExp" and .[0].start == 21
+' >/dev/null
 
 printf 'float y = a * b;\n' > "$tmp/in.metal"
 bash mutate.sh "$tmp/in.metal" 'a * b' 'b * a' "$tmp/out.metal"

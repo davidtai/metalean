@@ -46,11 +46,13 @@ if [[ ${#preludes[@]} -gt 0 || ${#instantiations[@]} -gt 0 ]]; then
     tmp_dir=$(mktemp -d)
     target_file="$tmp_dir/unit.metal"
     : > "$target_file"
-    for p in "${preludes[@]}"; do
-        [[ -f $p ]] || { echo "Missing prelude file: $p" >&2; exit 2; }
-        cat "$p" >> "$target_file"
-        printf '\n' >> "$target_file"
-    done
+    if [[ ${#preludes[@]} -gt 0 ]]; then
+        for p in "${preludes[@]}"; do
+            [[ -f $p ]] || { echo "Missing prelude file: $p" >&2; exit 2; }
+            cat "$p" >> "$target_file"
+            printf '\n' >> "$target_file"
+        done
+    fi
     prelude_bytes=$(wc -c < "$target_file" | tr -d '[:space:]')
     base=$(( base + prelude_bytes ))
     cat "$src_file" >> "$target_file"

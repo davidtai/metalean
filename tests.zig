@@ -167,3 +167,73 @@ test "strict leaves distinguish indices, names, and empty tables" {
     ctx.leaves = &.{ .{ "a", "w" }, .{ "a", "a" } };
     try rejects(error.DuplicateLeaf, ctx.expr(weight));
 }
+
+test "multi-arg qualified calls, unary/ternary/cmp, C casts, literals, and return/switch rules" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const src = "metal::precise::rsqrt metal::fast::rsqrt metal::fma fmax 0.0f 1.0f";
+    const ctx: m.Context = .{
+        .allocator = alloc,
+        .source = src,
+        .alg_type = "OpAlg α",
+        .spellings = &.{ .{ "0.0f", "op.zero" }, .{ "1", "op.one" } },
+        .casts = &.{.{ "float", "toF32" }},
+        .calls = &.{
+            .{ .name = "metal::precise::rsqrt", .arity = 1, .field = "preciseRsqrt", .qualified = true },
+            .{ .name = "metal::fma", .arity = 3, .field = "fma" },
+            .{ .name = "fmax", .arity = 2, .field = "fmax" },
+            .{ .name = "pass", .arity = 1, .field = "" },
+        },
+    };
+    const rsqrt_ok: N = .{ .kind = "DeclRefExpr", .name = "rsqrt", .start = 0, .stop = 21 };
+    const rsqrt_fast: N = .{ .kind = "DeclRefExpr", .name = "rsqrt", .start = 22, .stop = 40 };
+    const fma_ref: N = .{ .kind = "DeclRefExpr", .name = "fma", .start = 41, .stop = 51 };
+    const fmax_ref: N = .{ .kind = "DeclRefExpr", .name = "fmax", .start = 52, .stop = 56 };
+    const flit: N = .{ .kind = "FloatingLiteral", .value = "0.0", .start = 57, .stop = 61 };
+    const flit_bad: N = .{ .kind = "FloatingLiteral", .value = "1.0", .start = 62, .stop = 66 };
+    const ccast: N = .{ .kind = "CStyleCastExpr", .ty = "float", .children = &.{a} };
+    try expect("(op.toF32 a)", try ctx.expr(ccast));
+    try expect("(op.preciseRsqrt a)", try ctx.expr(.{ .kind = "CallExpr", .children = &.{ rsqrt_ok, a } }));
+    try rejects(error.UnsupportedCall, ctx.expr(.{ .kind = "CallExpr", .children = &.{ rsqrt_fast, a } }));
+    // Unqualified profile entry `rsqrt` must fail closed against both precise and fast namespaced calls.
+    const unqual_ctx: m.Context = .{
+        .allocator = alloc,
+        .source = src,
+        .calls = &.{.{ .name = "rsqrt", .arity = 1, .field = "rsqrt" }},
+    };
+    try rejects(error.QualifiedCalleeMismatch, unqual_ctx.expr(.{ .kind = "CallExpr", .children = &.{ rsqrt_ok, a } }));
+    try rejects(error.QualifiedCalleeMismatch, unqual_ctx.expr(.{ .kind = "CallExpr", .children = &.{ rsqrt_fast, a } }));
+    try expect("(op.fma a b op.zero)", try ctx.expr(.{ .kind = "CallExpr", .children = &.{ fma_ref, a, b, flit } }));
+    try expect("(op.fmax a op.one)", try ctx.expr(.{ .kind = "CallExpr", .children = &.{ fmax_ref, a, one } }));
+    try expect("a", try ctx.expr(.{ .kind = "CallExpr", .children = &.{ ref("pass"), a } }));
+    try rejects(error.UnsupportedNode, ctx.expr(flit_bad));
+    try expect("(op.neg a)", try ctx.expr(.{ .kind = "UnaryOperator", .op = "-", .children = &.{a} }));
+    try expect("(op.not a)", try ctx.expr(.{ .kind = "UnaryOperator", .op = "!", .children = &.{a} }));
+    try rejects(error.UnsupportedOperator, ctx.expr(.{ .kind = "UnaryOperator", .op = "~", .children = &.{a} }));
+    try expect("(op.select (op.lt a b) a b)", try ctx.expr(.{ .kind = "ConditionalOperator", .children = &.{ bin("<", &.{ a, b }), a, b } }));
+    try rejects(error.Arity, ctx.expr(.{ .kind = "ConditionalOperator", .children = &.{ a, b } }));
+    try expect("(op.or_ (op.and_ (op.eq a b) (op.ne a b)) (op.ge a b))", try ctx.expr(bin("||", &.{ bin("&&", &.{ bin("==", &.{ a, b }), bin("!=", &.{ a, b }) }), bin(">=", &.{ a, b }) })));
+    try expect("(op.and_ (op.le a b) (op.gt a b))", try ctx.expr(bin("&&", &.{ bin("<=", &.{ a, b }), bin(">", &.{ a, b }) })));
+
+    const ret0: N = .{ .kind = "ReturnStmt", .children = &.{.{ .kind = "CallExpr", .start = 0, .stop = 21, .children = &.{ rsqrt_ok, a } }} };
+    const ret1: N = .{ .kind = "ReturnStmt", .children = &.{.{ .kind = "UnaryOperator", .op = "-", .start = 0, .stop = 1, .children = &.{a} }} };
+    const sw: N = .{ .kind = "SwitchStmt", .children = &.{
+        .{ .kind = "CaseStmt", .children = &.{ .{ .kind = "ConstantExpr", .value = "0" }, ret0 } },
+        .{ .kind = "CaseStmt", .children = &.{ .{ .kind = "ImplicitCastExpr", .children = &.{one} }, ret1 } },
+    } };
+    var r0: m.Rule = .{ .op = "return", .name = "caseZero", .args = "a", .case_label = "0" };
+    const r1: m.Rule = .{ .op = "return", .name = "caseOne", .args = "a", .case_label = "1" };
+    const r_plain: m.Rule = .{ .op = "return", .name = "directRet", .args = "a" };
+    var out = std.Io.Writer.Allocating.init(alloc);
+    try ctx.terms(&out.writer, sw, &.{ r0, r1 });
+    try ctx.terms(&out.writer, ret1, &.{r_plain});
+    try expect(
+        \\def caseZero (op : OpAlg α) (a : α) := (op.preciseRsqrt a)
+        \\def caseOne (op : OpAlg α) (a : α) := (op.neg a)
+        \\def directRet (op : OpAlg α) (a : α) := (op.neg a)
+        \\
+    , out.written());
+    r0.case_label = "9";
+    try rejects(error.SiteCount, ctx.terms(&out.writer, sw, &.{r0}));
+}

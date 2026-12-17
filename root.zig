@@ -20,6 +20,16 @@ fn operator(sym: S) !S {
     return error.UnsupportedOperator;
 }
 
+fn exprOperator(sym: S) !S {
+    for ([_][2][]const u8{
+        .{ "==", "eq" }, .{ "!=", "ne" }, .{ "<", "lt" }, .{ "<=", "le" },
+        .{ ">", "gt" }, .{ ">=", "ge" }, .{ "&&", "and_" }, .{ "||", "or_" },
+    }) |p| {
+        if (std.mem.eql(u8, sym, p[0])) return p[1];
+    }
+    return operator(sym);
+}
+
 const S = []const u8;
 const Allocator = std.mem.Allocator;
 fn eq(a: S, b: S) bool {
@@ -121,9 +131,9 @@ pub fn predicate(a: Allocator, node: Node, comptime atom: anytype) !S {
     return atom(n);
 }
 
-pub const Call = struct { name: S, arity: usize, field: S };
+pub const Call = struct { name: S, arity: usize, field: S, qualified: bool = false };
 pub const Rule = struct {
-    lhs: S,
+    lhs: S = "",
     op: S,
     name: S,
     args: S,
@@ -131,10 +141,17 @@ pub const Rule = struct {
     binary_only: bool = false,
     requires_ref: ?S = null,
     excludes_ref: ?S = null,
+    case_label: ?S = null,
 };
 
 pub fn rule(lhs: S, op: S, name: S, args: S) Rule {
     return .{ .lhs = lhs, .op = op, .name = name, .args = args };
+}
+
+fn caseMatches(n: Node, label: S) bool {
+    if ((n.is("ConstantExpr") or n.is("IntegerLiteral")) and eq(n.value, label)) return true;
+    for (n.children) |c| if (caseMatches(c, label)) return true;
+    return false;
 }
 
 pub const Context = struct {
@@ -145,6 +162,7 @@ pub const Context = struct {
     spellings: []const [2]S = &.{},
     casts: []const [2]S = &.{},
     calls: []const Call = &.{},
+    alg_type: S = "Arithmetic α",
     record: ?*const fn (usize, usize, S) void = null,
 
     fn compact(ctx: Context, n: Node) !S {
@@ -184,20 +202,55 @@ pub const Context = struct {
             if (!base.is("DeclRefExpr") or base.name.len == 0) return error.InvalidBase;
             return ctx.leaf(n, base.name);
         }
-        if (n.is("MemberExpr") or n.is("MetalAsTypeCastExpr")) {
-            const raw = try ctx.compact(n);
-            for (ctx.spellings) |p| if (eq(raw, p[0])) return p[1];
+        if (n.is("MemberExpr") or n.is("MetalAsTypeCastExpr") or n.is("FloatingLiteral") or n.is("IntegerLiteral") or n.is("CXXBoolLiteralExpr")) {
+            if (ctx.spellings.len != 0) {
+                const raw = if (n.stop > n.start) try ctx.compact(n) else n.value;
+                for (ctx.spellings) |p| if (eq(raw, p[0])) return p[1];
+            }
         }
-        if (n.is("CXXStaticCastExpr") or n.is("CXXFunctionalCastExpr") or n.is("CXXUnresolvedConstructExpr")) {
+        if (n.is("CStyleCastExpr") or n.is("CXXStaticCastExpr") or n.is("CXXFunctionalCastExpr") or n.is("CXXUnresolvedConstructExpr")) {
             for (ctx.casts) |p| if (eq(n.ty, p[0])) return ctx.apply(p[1], try ctx.expr(try n.only()));
             return error.UnsupportedCast;
         }
+        if (n.is("UnaryOperator")) {
+            if (eq(n.op, "-")) return ctx.apply("neg", try ctx.expr(try n.only()));
+            if (eq(n.op, "!")) return ctx.apply("not", try ctx.expr(try n.only()));
+            return error.UnsupportedOperator;
+        }
+        if (n.is("ConditionalOperator")) {
+            if (n.children.len != 3) return error.Arity;
+            return std.fmt.allocPrint(ctx.allocator, "(op.select {s} {s} {s})", .{
+                try ctx.expr(n.children[0]), try ctx.expr(n.children[1]), try ctx.expr(n.children[2]),
+            });
+        }
         if (n.is("CallExpr")) {
             if (n.children.len < 2) return error.Arity;
-            const callee = (try n.children[0].strip()).name;
+            const callee_node = try n.children[0].strip();
+            const callee = callee_node.name;
+            const spelling = if (n.children[0].stop > n.children[0].start) try ctx.compact(n.children[0]) else callee;
+            const is_namespaced = std.mem.indexOf(u8, spelling, "::") != null;
             for (ctx.calls) |p| {
-                if (eq(callee, p.name) and n.children.len - 1 == p.arity)
-                    return ctx.apply(p.field, try ctx.expr(n.children[1]));
+                if (n.children.len - 1 != p.arity) continue;
+                const rule_qualified = p.qualified or std.mem.indexOf(u8, p.name, "::") != null;
+                if (rule_qualified) {
+                    if (!eq(spelling, p.name)) continue;
+                } else {
+                    if (!eq(callee, p.name)) continue;
+                    if (is_namespaced) {
+                        std.debug.print("qualified callee '{s}' cannot match unqualified call entry '{s}'\n", .{ spelling, p.name });
+                        return error.QualifiedCalleeMismatch;
+                    }
+                }
+                if (p.field.len == 0) return try ctx.expr(n.children[1]);
+                var buf: std.ArrayList(u8) = .empty;
+                try buf.appendSlice(ctx.allocator, "(op.");
+                try buf.appendSlice(ctx.allocator, p.field);
+                for (n.children[1..]) |arg| {
+                    try buf.append(ctx.allocator, ' ');
+                    try buf.appendSlice(ctx.allocator, try ctx.expr(arg));
+                }
+                try buf.append(ctx.allocator, ')');
+                return buf.items;
             }
             return error.UnsupportedCall;
         }
@@ -205,7 +258,7 @@ pub const Context = struct {
             const offset: usize = @intFromBool(n.is("CXXOperatorCallExpr"));
             if (n.children.len != offset + 2) return error.Arity;
             const symbol = if (offset == 1) (try n.children[0].strip()).name else n.op;
-            const field = try operator(symbol);
+            const field = try exprOperator(symbol);
             return std.fmt.allocPrint(ctx.allocator, "(op.{s} {s} {s})", .{
                 field, try ctx.expr(n.children[offset]), try ctx.expr(n.children[offset + 1]),
             });
@@ -215,16 +268,30 @@ pub const Context = struct {
 
     const Result = struct { seen: usize = 0, term: ?S = null };
     fn visit(ctx: Context, n: Node, r: Rule, result: *Result) !void {
+        if (r.case_label) |label| {
+            if (n.is("CaseStmt") and n.children.len >= 2 and caseMatches(n.children[0], label)) {
+                var inner_rule = r;
+                inner_rule.case_label = null;
+                for (n.children[1..]) |c| try ctx.visit(c, inner_rule, result);
+                return;
+            }
+            for (n.children) |c| try ctx.visit(c, r, result);
+            return;
+        }
         for (n.children) |c| try ctx.visit(c, r, result);
-        if (eq(r.op, "init")) {
+        const rhs = if (eq(r.op, "return")) blk: {
+            if (!n.is("ReturnStmt")) return;
+            break :blk try n.only();
+        } else if (eq(r.op, "init")) blk: {
             if (!n.is("VarDecl") or !eq(n.name, r.lhs)) return;
             if (n.children.len == 0) return error.Arity;
-        } else {
+            break :blk n.children[n.children.len - 1];
+        } else blk: {
             if (!eq(n.op, r.op)) return;
             if (n.children.len != 2) return error.Arity;
             if (!eq(try ctx.compact(n.children[0]), r.lhs)) return;
-        }
-        const rhs = n.children[n.children.len - 1];
+            break :blk n.children[1];
+        };
         const inner = try rhs.strip();
         if (r.binary_only and !inner.is("BinaryOperator")) return;
         if (r.requires_ref) |ref| if (!rhs.refers(ref)) return;
@@ -249,7 +316,7 @@ pub const Context = struct {
             var result: Result = .{};
             try ctx.visit(root, r, &result);
             if (result.seen != r.count) return error.SiteCount;
-            try out.print("def {s} (op : Arithmetic α) ({s} : α) := {s}\n", .{ r.name, r.args, result.term.? });
+            try out.print("def {s} (op : {s}) ({s} : α) := {s}\n", .{ r.name, ctx.alg_type, r.args, result.term.? });
         }
     }
 };
