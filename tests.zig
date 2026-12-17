@@ -172,7 +172,7 @@ test "multi-arg qualified calls, unary/ternary/cmp, C casts, literals, and retur
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const alloc = arena.allocator();
-    const src = "metal::precise::rsqrt metal::rsqrt metal::fma fmax 0.0f 1.0f";
+    const src = "metal::precise::rsqrt metal::fast::rsqrt metal::fma fmax 0.0f 1.0f";
     const ctx: m.Context = .{
         .allocator = alloc,
         .source = src,
@@ -181,21 +181,29 @@ test "multi-arg qualified calls, unary/ternary/cmp, C casts, literals, and retur
         .casts = &.{.{ "float", "toF32" }},
         .calls = &.{
             .{ .name = "metal::precise::rsqrt", .arity = 1, .field = "preciseRsqrt", .qualified = true },
-            .{ .name = "metal::fma", .arity = 3, .field = "fma", .qualified = true },
+            .{ .name = "metal::fma", .arity = 3, .field = "fma" },
             .{ .name = "fmax", .arity = 2, .field = "fmax" },
             .{ .name = "pass", .arity = 1, .field = "" },
         },
     };
     const rsqrt_ok: N = .{ .kind = "DeclRefExpr", .name = "rsqrt", .start = 0, .stop = 21 };
-    const rsqrt_bad: N = .{ .kind = "DeclRefExpr", .name = "rsqrt", .start = 22, .stop = 34 };
-    const fma_ref: N = .{ .kind = "DeclRefExpr", .name = "fma", .start = 35, .stop = 45 };
-    const fmax_ref: N = .{ .kind = "DeclRefExpr", .name = "fmax", .start = 46, .stop = 50 };
-    const flit: N = .{ .kind = "FloatingLiteral", .value = "0.0", .start = 51, .stop = 55 };
-    const flit_bad: N = .{ .kind = "FloatingLiteral", .value = "1.0", .start = 56, .stop = 60 };
+    const rsqrt_fast: N = .{ .kind = "DeclRefExpr", .name = "rsqrt", .start = 22, .stop = 40 };
+    const fma_ref: N = .{ .kind = "DeclRefExpr", .name = "fma", .start = 41, .stop = 51 };
+    const fmax_ref: N = .{ .kind = "DeclRefExpr", .name = "fmax", .start = 52, .stop = 56 };
+    const flit: N = .{ .kind = "FloatingLiteral", .value = "0.0", .start = 57, .stop = 61 };
+    const flit_bad: N = .{ .kind = "FloatingLiteral", .value = "1.0", .start = 62, .stop = 66 };
     const ccast: N = .{ .kind = "CStyleCastExpr", .ty = "float", .children = &.{a} };
     try expect("(op.toF32 a)", try ctx.expr(ccast));
     try expect("(op.preciseRsqrt a)", try ctx.expr(.{ .kind = "CallExpr", .children = &.{ rsqrt_ok, a } }));
-    try rejects(error.UnsupportedCall, ctx.expr(.{ .kind = "CallExpr", .children = &.{ rsqrt_bad, a } }));
+    try rejects(error.UnsupportedCall, ctx.expr(.{ .kind = "CallExpr", .children = &.{ rsqrt_fast, a } }));
+    // Unqualified profile entry `rsqrt` must fail closed against both precise and fast namespaced calls.
+    const unqual_ctx: m.Context = .{
+        .allocator = alloc,
+        .source = src,
+        .calls = &.{.{ .name = "rsqrt", .arity = 1, .field = "rsqrt" }},
+    };
+    try rejects(error.QualifiedCalleeMismatch, unqual_ctx.expr(.{ .kind = "CallExpr", .children = &.{ rsqrt_ok, a } }));
+    try rejects(error.QualifiedCalleeMismatch, unqual_ctx.expr(.{ .kind = "CallExpr", .children = &.{ rsqrt_fast, a } }));
     try expect("(op.fma a b op.zero)", try ctx.expr(.{ .kind = "CallExpr", .children = &.{ fma_ref, a, b, flit } }));
     try expect("(op.fmax a op.one)", try ctx.expr(.{ .kind = "CallExpr", .children = &.{ fmax_ref, a, one } }));
     try expect("a", try ctx.expr(.{ .kind = "CallExpr", .children = &.{ ref("pass"), a } }));

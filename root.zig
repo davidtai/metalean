@@ -225,11 +225,22 @@ pub const Context = struct {
         }
         if (n.is("CallExpr")) {
             if (n.children.len < 2) return error.Arity;
-            const callee = (try n.children[0].strip()).name;
+            const callee_node = try n.children[0].strip();
+            const callee = callee_node.name;
+            const spelling = if (n.children[0].stop > n.children[0].start) try ctx.compact(n.children[0]) else callee;
+            const is_namespaced = std.mem.indexOf(u8, spelling, "::") != null;
             for (ctx.calls) |p| {
                 if (n.children.len - 1 != p.arity) continue;
-                const matched = if (p.qualified) eq(try ctx.compact(n.children[0]), p.name) else eq(callee, p.name);
-                if (!matched) continue;
+                const rule_qualified = p.qualified or std.mem.indexOf(u8, p.name, "::") != null;
+                if (rule_qualified) {
+                    if (!eq(spelling, p.name)) continue;
+                } else {
+                    if (!eq(callee, p.name)) continue;
+                    if (is_namespaced) {
+                        std.debug.print("qualified callee '{s}' cannot match unqualified call entry '{s}'\n", .{ spelling, p.name });
+                        return error.QualifiedCalleeMismatch;
+                    }
+                }
                 if (p.field.len == 0) return try ctx.expr(n.children[1]);
                 var buf: std.ArrayList(u8) = .empty;
                 try buf.appendSlice(ctx.allocator, "(op.");
