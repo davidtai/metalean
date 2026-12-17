@@ -24,6 +24,7 @@ const Spec = struct {
     spans_output: ?S = null,
     header: S = "",
     footer: S = "",
+    alg_type: S = "Arithmetic α",
     spellings: []const Pair = &.{},
     casts: []const CastSpec = &.{},
     calls: []const metalean.Call = &.{},
@@ -101,6 +102,7 @@ fn lowerDecl(out: *std.Io.Writer, source: S, spec: Spec, decl: DeclSpec, n: Node
             .spellings = spellings,
             .casts = casts,
             .calls = decl.calls orelse spec.calls,
+            .alg_type = spec.alg_type,
             .record = if (record_sites) record else null,
         };
         ctx.terms(out, n, decl.rules) catch |err| fail("{s}: {s}", .{ n.name, @errorName(err) });

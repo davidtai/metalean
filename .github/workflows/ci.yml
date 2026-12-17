@@ -82,3 +82,32 @@ jobs:
           '
           inst=$(bash dump.sh --prelude "$tmp/pre.h" --instantiate 'template [[kernel]] decltype(demo_ns::tpl_k<bfloat, 2>) demo_ns::tpl_k<bfloat, 2>;' --select '["tpl_k"]' "$tmp/demo.h")
           printf '%s\n' "$inst" | jq -s -e 'length >= 1 and any(.[]; .name == "tpl_k")'
+          # End-to-end extraction of switch-case return + functor struct operator().
+          bash dump.sh --prelude "$tmp/pre.h" --select '["helper_sw","AddOp"]' "$tmp/demo.h" > "$tmp/extract.json"
+          cat > "$tmp/spec.json" <<'JSON'
+          {
+            "lean_output": "Extracted.lean",
+            "alg_type": "OpAlg α",
+            "spellings": [{"from": "1.0f", "to": "op.one"}, {"from": "2.0f", "to": "op.two"}],
+            "declarations": [
+              {
+                "name": "helper_sw",
+                "rules": [
+                  {"op": "return", "case_label": "0", "name": "swCase0", "args": "x"},
+                  {"op": "return", "case_label": "2", "name": "swCase2", "args": "x"}
+                ]
+              },
+              {
+                "name": "AddOp",
+                "rules": [
+                  {"op": "return", "name": "addOp", "args": "a b"}
+                ]
+              }
+            ]
+          }
+          JSON
+          zig run extract.zig -- "$tmp/spec.json" "$tmp" "$tmp/demo.h" "$tmp/extract.json"
+          cat "$tmp/Extracted.lean"
+          grep -Fq 'def swCase0 (op : OpAlg α) (x : α) := (op.add x op.one)' "$tmp/Extracted.lean"
+          grep -Fq 'def swCase2 (op : OpAlg α) (x : α) := (op.mul x op.two)' "$tmp/Extracted.lean"
+          grep -Fq 'def addOp (op : OpAlg α) (a b : α) := (op.add a b)' "$tmp/Extracted.lean"
