@@ -323,4 +323,21 @@ test "typed shift/mod/div, bitwise ops, template unwrapping, compound -= /=, and
     const no_else_if: N = .{ .kind = "IfStmt", .is_constexpr = true, .children = &.{ cond4, sub_assign } };
     const missing_else2: m.Rule = .{ .lhs = "a", .op = "=", .name = "noElse", .args = "b", .if_cond = "bits==4", .if_else = true };
     try rejects(error.SiteCount, ctx.terms(&out.writer, no_else_if, &.{missing_else2}));
+
+    // Dependent-template compound assignments lower as CXXOperatorCallExpr when an overloaded
+    // operator+= is in scope (e.g. MLX complex.h alongside rms_single_row).
+    const cxx_op_add: N = .{ .kind = "UnresolvedLookupExpr", .name = "operator+=" };
+    const cxx_op_mul: N = .{ .kind = "UnresolvedLookupExpr", .name = "operator*" };
+    const cxx_op_other: N = .{ .kind = "UnresolvedLookupExpr", .name = "operator-=" };
+    const cxx_unary: N = .{ .kind = "CXXOperatorCallExpr", .children = &.{ cxx_op_other, fa } };
+    const cxx_wrong_op: N = .{ .kind = "CXXOperatorCallExpr", .start = 16, .stop = 19, .children = &.{ cxx_op_other, fa, fb } };
+    const cxx_wrong_lhs: N = .{ .kind = "CXXOperatorCallExpr", .start = 16, .stop = 19, .children = &.{ cxx_op_add, fb, fa } };
+    const cxx_mul_rhs: N = .{ .kind = "CXXOperatorCallExpr", .children = &.{ cxx_op_mul, fb, fb } };
+    const cxx_add_assign: N = .{ .kind = "CXXOperatorCallExpr", .start = 16, .stop = 19, .children = &.{ cxx_op_add, fa, cxx_mul_rhs } };
+    const cxx_block: N = .{ .kind = "CompoundStmt", .children = &.{ cxx_unary, cxx_wrong_op, cxx_wrong_lhs, cxx_add_assign } };
+    var cxx_out = std.Io.Writer.Allocating.init(alloc);
+    try ctx.terms(&cxx_out.writer, cxx_block, &.{
+        .{ .lhs = "a", .op = "+=", .name = "accStep", .args = "a b" },
+    });
+    try expect("def accStep (op : BitAlg α) (a b : α) := (op.add a (op.mul b b))\n", cxx_out.written());
 }
