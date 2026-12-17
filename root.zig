@@ -127,6 +127,7 @@ pub const Node = struct {
     name: S = "",
     ty: S = "",
     value: S = "",
+    cast: S = "",
     is_constexpr: bool = false,
     start: usize = 0,
     stop: usize = 0,
@@ -422,8 +423,12 @@ pub const Context = struct {
     fn visit(ctx: Context, n: *const Node, r: Rule, result: *Result) !void {
         if (r.case_label) |label| {
             if (n.is("SwitchStmt")) {
+                if (n.children.len < 2) return error.Arity;
                 try ctx.mark(n);
-                for (n.children, 0..) |_, i| try ctx.visit(&n.children[i], r, result);
+                // The switch discriminant is part of the unit and must lower/verify.
+                _ = try ctx.expr(n.children[0]);
+                try ctx.mark(&n.children[0]);
+                for (n.children[1..], 1..) |_, i| try ctx.visit(&n.children[i], r, result);
                 return;
             }
             if (n.is("CaseStmt") and n.children.len >= 2 and caseMatches(n.children[0], label)) {
@@ -432,6 +437,13 @@ pub const Context = struct {
                 var inner_rule = r;
                 inner_rule.case_label = null;
                 for (n.children[1..], 1..) |_, i| try ctx.visit(&n.children[i], inner_rule, result);
+                return;
+            }
+            if (n.is("DefaultStmt") and eq(label, "default")) {
+                try ctx.mark(n);
+                var inner_rule = r;
+                inner_rule.case_label = null;
+                for (n.children, 0..) |_, i| try ctx.visit(&n.children[i], inner_rule, result);
                 return;
             }
             for (n.children, 0..) |_, i| try ctx.visit(&n.children[i], r, result);

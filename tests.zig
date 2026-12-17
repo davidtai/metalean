@@ -260,23 +260,64 @@ test "multi-arg qualified calls, unary/ternary/cmp, C casts, literals, and retur
     const ret0: N = .{ .kind = "ReturnStmt", .children = &.{.{ .kind = "CallExpr", .start = 0, .stop = 21, .children = &.{ rsqrt_ok, a } }} };
     const ret1: N = .{ .kind = "ReturnStmt", .children = &.{.{ .kind = "UnaryOperator", .op = "-", .start = 0, .stop = 1, .children = &.{a} }} };
     const sw: N = .{ .kind = "SwitchStmt", .children = &.{
+        a,
         .{ .kind = "CaseStmt", .children = &.{ .{ .kind = "ConstantExpr", .value = "0" }, ret0 } },
         .{ .kind = "CaseStmt", .children = &.{ .{ .kind = "ImplicitCastExpr", .children = &.{one} }, ret1 } },
+        .{ .kind = "DefaultStmt", .line = 4, .children = &.{ret1} },
     } };
     var r0: m.Rule = .{ .op = "return", .name = "caseZero", .args = "a", .case_label = "0" };
     const r1: m.Rule = .{ .op = "return", .name = "caseOne", .args = "a", .case_label = "1" };
+    const r_def: m.Rule = .{ .op = "return", .name = "defaultRet", .args = "a", .case_label = "default" };
     const r_plain: m.Rule = .{ .op = "return", .name = "directRet", .args = "a" };
     var out = std.Io.Writer.Allocating.init(alloc);
-    try ctx.terms(&out.writer, sw, &.{ r0, r1 });
+    try ctx.terms(&out.writer, sw, &.{ r0, r1, r_def });
     try ctx.terms(&out.writer, ret1, &.{r_plain});
     try expect(
         \\def caseZero (op : OpAlg α) (a : α) := (op.preciseRsqrt a)
         \\def caseOne (op : OpAlg α) (a : α) := (op.neg a)
+        \\def defaultRet (op : OpAlg α) (a : α) := (op.neg a)
         \\def directRet (op : OpAlg α) (a : α) := (op.neg a)
         \\
     , out.written());
     r0.case_label = "9";
     try rejects(error.SiteCount, ctx.terms(&out.writer, sw, &.{r0}));
+    // An unhandled switch arm or an unlowered discriminant stays unverified.
+    r0.case_label = "0";
+    try rejects(error.UnverifiedNode, ctx.terms(&out.writer, sw, &.{ r0, r1 }));
+    var f: m.Failure = .{};
+    var c3 = ctx;
+    c3.failure = &f;
+    c3.leaves = &.{.{ "b", "b" }};
+    try rejects(error.UnverifiedNode, c3.terms(&out.writer, sw, &.{r0}));
+    try expect("DeclRefExpr", f.kind);
+    try rejects(error.Arity, ctx.terms(&out.writer, .{ .kind = "SwitchStmt", .children = &.{a} }, &.{r0}));
+    // An unhandled case arm fails closed even when another label is requested.
+    const sw_missing: N = .{ .kind = "SwitchStmt", .children = &.{
+        a,
+        .{ .kind = "CaseStmt", .children = &.{ .{ .kind = "ConstantExpr", .value = "0" }, ret0 } },
+        .{ .kind = "CaseStmt", .children = &.{ .{ .kind = "ConstantExpr", .value = "1" }, ret1 } },
+    } };
+    try rejects(error.UnverifiedNode, ctx.terms(&out.writer, sw_missing, &.{r0}));
+    const r_other: m.Rule = .{ .op = "return", .name = "caseOther", .args = "a", .case_label = "1" };
+    var sm_out = std.Io.Writer.Allocating.init(alloc);
+    try ctx.terms(&sm_out.writer, sw_missing, &.{ r0, r_other });
+    try expect(
+        \\def caseZero (op : OpAlg α) (a : α) := (op.preciseRsqrt a)
+        \\def caseOther (op : OpAlg α) (a : α) := (op.neg a)
+        \\
+    , sm_out.written());
+}
+
+test "normalized Clang rows with cast and line fields parse without unknown fields" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const row =
+        \\{"kind":"FunctionDecl","op":"","name":"plain","ty":"void ()","value":"","cast":"","is_constexpr":false,"line":2,"start":0,"stop":5,"children":[{"kind":"ImplicitCastExpr","op":"","name":"","ty":"float","value":"","cast":"FloatingCast","is_constexpr":false,"line":0,"start":2,"stop":3,"children":[{"kind":"DeclRefExpr","op":"","name":"j","ty":"float","value":"","cast":"","is_constexpr":false,"line":0,"start":2,"stop":3,"children":[]}]}]}
+    ;
+    const root = try m.parse(alloc, row, "p=j+k");
+    try std.testing.expectEqual(@as(usize, 2), root.line);
+    try std.testing.expectEqualStrings("FloatingCast", root.children[0].cast);
 }
 
 test "typed shift/mod/div, bitwise ops, template unwrapping, compound ops, guards and if_cond" {

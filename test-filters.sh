@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
+real_path=$PATH
 fixture='{"inner":[
   {"kind":"FunctionDecl","loc":{"offset":2,"includedFrom":{"file":"other"}},"range":{"begin":{"offset":2},"end":{"offset":4,"tokLen":1}}},
   {"kind":"FunctionDecl","name":"demo_fn","loc":{"offset":6},"range":{"begin":{"offset":6},"end":{"offset":18,"tokLen":1}},"inner":[
@@ -11,7 +12,8 @@ fixture='{"inner":[
 actual=$(jq -r --arg file input.metal --argjson base 6 -f inventory.jq <<<"$fixture")
 [[ $actual == $'input.metal\t0\t13\tFunctionDecl\t\ninput.metal\t4\t9\tBinaryOperator\t-\ninput.metal\t4\t5\tImplicitCastExpr\t' ]]
 jq -e -L . 'include "normalize"; .inner[1] | node | .children[0] |
-    .start == 10 and .stop == 15 and .op == "-" and .ty == "float" and .is_constexpr == false and .children == []' <<<"$fixture"
+    .start == 10 and .stop == 15 and .op == "-" and .ty == "float" and .cast == "" and .line == 0 and .is_constexpr == false and .children == []' <<<"$fixture"
+jq -e -L . 'include "normalize"; .inner[1] | node | .children[1] | .kind == "ImplicitCastExpr" and .cast == "FloatingCast"' <<<"$fixture"
 jq -e -L . 'include "normalize"; node | .is_constexpr == true' <<<'{"kind":"IfStmt","isConstexpr":true,"range":{"begin":{"offset":0},"end":{"offset":2,"tokLen":1}}}' >/dev/null
 
 stream='{"kind":"FunctionDecl","name":"demo_fn","range":{"begin":{"offset":0},"end":{"offset":4,"tokLen":1}}}
@@ -203,3 +205,34 @@ printf 'float y = a * b;\n' > "$tmp/in.metal"
 bash mutate.sh "$tmp/in.metal" 'a * b' 'b * a' "$tmp/out.metal"
 [[ $(cat "$tmp/out.metal") == 'float y = b * a;' ]]
 if bash mutate.sh "$tmp/in.metal" 'absent' 'other' "$tmp/out.metal" 2>/dev/null; then exit 1; fi
+
+# Round-trip: dump.sh normalize.jq output (with cast and line fields) parses in extract.zig.
+rt_fixture='{"kind":"TranslationUnitDecl","inner":[
+  {"kind":"FunctionDecl","name":"f","type":{"qualType":"float (int)"},"loc":{"line":4},"range":{"begin":{"offset":0},"end":{"offset":24,"tokLen":1}},"inner":[
+    {"kind":"ParmVarDecl","name":"j","type":{"qualType":"int"}},
+    {"kind":"CompoundStmt","inner":[
+      {"kind":"ReturnStmt","range":{"begin":{"offset":15},"end":{"offset":22,"tokLen":1}},"inner":[
+        {"kind":"ImplicitCastExpr","castKind":"FloatingCast","type":{"qualType":"float"},"range":{"begin":{"offset":22},"end":{"offset":22,"tokLen":1}},"inner":[
+          {"kind":"ImplicitCastExpr","castKind":"LValueToRValue","type":{"qualType":"int"},"range":{"begin":{"offset":22},"end":{"offset":22,"tokLen":1}},"inner":[
+            {"kind":"DeclRefExpr","name":"j","referencedDecl":{"name":"j"},"type":{"qualType":"int"},"range":{"begin":{"offset":22},"end":{"offset":22,"tokLen":1}}}
+          ]}
+        ]}
+      ]}
+    ]}
+  ]}
+]}'
+printf 'float f(int j){return j;}\n' > "$tmp/rt.metal"
+fixture="$rt_fixture" bash dump.sh --select '["f"]' "$tmp/rt.metal" > "$tmp/rt.json"
+grep -Fq '"cast":"FloatingCast"' "$tmp/rt.json"
+cat > "$tmp/rt-spec.json" <<'JSON'
+{"lean_output":"Rt.lean","casts":[{"ty":"int","field":"toI32"},{"ty":"float","field":"toF32"}],
+ "declarations":[{"name":"f","leaves":[{"from":"j","to":"j"}],
+   "rules":[{"op":"return","name":"rtTerm","args":"j"}]}]}
+JSON
+PATH="$real_path" zig build-exe extract.zig -femit-bin="$tmp/extract"
+"$tmp/extract" "$tmp/rt-spec.json" "$tmp" "$tmp/rt.metal" "$tmp/rt.json"
+grep -Fq 'def rtTerm (op : Arithmetic α) (j : α) := (op.toF32 (op.toI32 j))' "$tmp/Rt.lean"
+# Removing the float cast rule from the same real dump fails closed as unverified.
+jq '.casts |= map(select(.ty != "float"))' "$tmp/rt-spec.json" > "$tmp/rt-missing.json"
+if "$tmp/extract" "$tmp/rt-missing.json" "$tmp" "$tmp/rt.metal" "$tmp/rt.json" 2> "$tmp/rt-missing.err"; then exit 1; fi
+grep -Fq 'unverified(ImplicitCastExpr,' "$tmp/rt-missing.err"

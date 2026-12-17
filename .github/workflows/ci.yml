@@ -89,16 +89,20 @@ jobs:
             "lean_output": "Extracted.lean",
             "alg_type": "OpAlg α",
             "spellings": [{"from": "1.0f", "to": "op.one"}, {"from": "2.0f", "to": "op.two"}],
+            "casts": [{"ty": "float", "field": "toF32"}, {"ty": "uint", "field": "toU32"}],
             "declarations": [
               {
                 "name": "helper_sw",
+                "leaves": [{"from": "x", "to": "x"}, {"from": "op", "to": "op"}],
                 "rules": [
                   {"op": "return", "case_label": "0", "name": "swCase0", "args": "x"},
-                  {"op": "return", "case_label": "2", "name": "swCase2", "args": "x"}
+                  {"op": "return", "case_label": "2", "name": "swCase2", "args": "x"},
+                  {"op": "return", "case_label": "default", "name": "swDefault", "args": "x"}
                 ]
               },
               {
                 "name": "AddOp",
+                "leaves": [{"from": "a", "to": "a"}, {"from": "b", "to": "b"}],
                 "rules": [
                   {"op": "return", "name": "addOp", "args": "a b"}
                 ]
@@ -108,6 +112,11 @@ jobs:
           JSON
           zig run extract.zig -- "$tmp/spec.json" "$tmp" "$tmp/demo.h" "$tmp/extract.json"
           cat "$tmp/Extracted.lean"
-          grep -Fq 'def swCase0 (op : OpAlg α) (x : α) := (op.add x op.one)' "$tmp/Extracted.lean"
-          grep -Fq 'def swCase2 (op : OpAlg α) (x : α) := (op.mul x op.two)' "$tmp/Extracted.lean"
+          grep -Fq 'def swCase0 (op : OpAlg α) (x : α) := (op.add (op.toF32 x) op.one)' "$tmp/Extracted.lean"
+          grep -Fq 'def swCase2 (op : OpAlg α) (x : α) := (op.mul (op.toF32 x) op.two)' "$tmp/Extracted.lean"
+          grep -Fq 'def swDefault (op : OpAlg α) (x : α) := (op.toF32 x)' "$tmp/Extracted.lean"
           grep -Fq 'def addOp (op : OpAlg α) (a b : α) := (op.add a b)' "$tmp/Extracted.lean"
+          # An unhandled branch arm must fail closed, not silently pass.
+          jq '(.declarations[0].rules) |= map(select(.case_label != "default"))' "$tmp/spec.json" > "$tmp/spec-missing.json"
+          if zig run extract.zig -- "$tmp/spec-missing.json" "$tmp" "$tmp/demo.h" "$tmp/extract.json" 2> "$tmp/missing.err"; then exit 1; fi
+          grep -Fq 'unverified(DefaultStmt,' "$tmp/missing.err"
