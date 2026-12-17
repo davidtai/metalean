@@ -11,7 +11,8 @@ fixture='{"inner":[
 actual=$(jq -r --arg file input.metal --argjson base 6 -f inventory.jq <<<"$fixture")
 [[ $actual == $'input.metal\t0\t13\tFunctionDecl\t\ninput.metal\t4\t9\tBinaryOperator\t-' ]]
 jq -e -L . 'include "normalize"; .inner[1] | node | .children[0] |
-    .start == 10 and .stop == 15 and .op == "-" and .ty == "float" and .children == []' <<<"$fixture"
+    .start == 10 and .stop == 15 and .op == "-" and .ty == "float" and .is_constexpr == false and .children == []' <<<"$fixture"
+jq -e -L . 'include "normalize"; node | .is_constexpr == true' <<<'{"kind":"IfStmt","isConstexpr":true,"range":{"begin":{"offset":0},"end":{"offset":2,"tokLen":1}}}' >/dev/null
 
 stream='{"kind":"FunctionDecl","name":"demo_fn","range":{"begin":{"offset":0},"end":{"offset":4,"tokLen":1}}}
 {"kind":"FunctionTemplateDecl","name":"demo_tpl","range":{"begin":{"offset":5},"end":{"offset":20,"tokLen":1}},"inner":[
@@ -136,6 +137,33 @@ fixture="$functor_fixture" bash dump.sh --select '["MyExp","MyNot"]' "$tmp/src.m
 fixture="$functor_fixture" bash dump.sh --instantiate '/*inst*/' --select '["MyExp"]' "$tmp/src.metal" | jq -s -e '
   length == 1 and .[0].name == "MyExp" and .[0].start == 21
 ' >/dev/null
+
+# Test qualified Class::method selection on ClassTemplateDecl (primary & instantiated) and CXXRecordDecl.
+cls_fixture='{"kind":"TranslationUnitDecl","inner":[
+  {"kind":"ClassTemplateDecl","name":"GemvKernel","inner":[
+    {"kind":"CXXRecordDecl","name":"GemvKernel","completeDefinition":true,"inner":[
+      {"kind":"CXXMethodDecl","name":"run","range":{"begin":{"offset":60},"end":{"offset":70,"tokLen":1}},"inner":[{"kind":"CompoundStmt"}]}
+    ]},
+    {"kind":"ClassTemplateSpecializationDecl","name":"GemvKernel","completeDefinition":true,"inner":[
+      {"kind":"CXXMethodDecl","name":"run","range":{"begin":{"offset":75},"end":{"offset":85,"tokLen":1}},"inner":[{"kind":"CompoundStmt"}]}
+    ]}
+  ]},
+  {"kind":"CXXRecordDecl","name":"PlainHelper","completeDefinition":true,"inner":[
+    {"kind":"CXXMethodDecl","name":"step","range":{"begin":{"offset":90},"end":{"offset":99,"tokLen":1}},"inner":[{"kind":"CompoundStmt"}]}
+  ]}
+]}'
+fixture="$cls_fixture" bash dump.sh --select '["GemvKernel::run","PlainHelper::step"]' "$tmp/src.metal" | jq -s -e '
+  length == 2 and .[0].name == "GemvKernel::run" and .[0].start == 60 and .[1].name == "PlainHelper::step" and .[1].start == 90
+' >/dev/null
+fixture="$cls_fixture" bash dump.sh --instantiate '/*inst*/' --select '["GemvKernel::run"]' "$tmp/src.metal" | jq -s -e '
+  length == 1 and .[0].name == "GemvKernel::run" and .[0].start == 75
+' >/dev/null
+fixture="$cls_fixture" bash dump.sh --templates-only --select '["GemvKernel::run","PlainHelper::step"]' "$tmp/src.metal" | jq -s -e '
+  length == 1 and .[0].name == "GemvKernel::run" and .[0].start == 60
+' >/dev/null
+if fixture="$cls_fixture" bash dump.sh --select '["a::GemvKernel::run"]' "$tmp/src.metal" >/dev/null 2>&1; then exit 1; fi
+if fixture="$cls_fixture" bash dump.sh --select '["GemvKernel::"]' "$tmp/src.metal" >/dev/null 2>&1; then exit 1; fi
+if fixture="$cls_fixture" bash dump.sh --select '["::run"]' "$tmp/src.metal" >/dev/null 2>&1; then exit 1; fi
 
 printf 'float y = a * b;\n' > "$tmp/in.metal"
 bash mutate.sh "$tmp/in.metal" 'a * b' 'b * a' "$tmp/out.metal"

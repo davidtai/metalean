@@ -87,9 +87,11 @@ test "Boolean composition and grouped arithmetic" {
     try rejects(error.UnknownAtom, m.predicate(alloc, one, atom));
     const sum: N = .{ .kind = "ParenExpr", .children = &.{bin("+", &.{ a, b })} };
     const diff: N = .{ .kind = "CXXOperatorCallExpr", .children = &.{ ref("operator-"), ref("c"), ref("d") } };
-    try expect("(op.div (op.mul (op.add a b) (op.sub c d)) e)", try ctx.expr(bin("/", &.{ bin("*", &.{ sum, diff }), ref("e") })));
+    var div_node = bin("/", &.{ bin("*", &.{ sum, diff }), ref("e") });
+    div_node.ty = "float";
+    try expect("(op.div (op.mul (op.add a b) (op.sub c d)) e)", try ctx.expr(div_node));
     try rejects(error.Arity, ctx.expr(bin("*", &.{a})));
-    try rejects(error.UnsupportedOperator, ctx.expr(bin("%", &.{ a, b })));
+    try rejects(error.UnsupportedOperator, ctx.expr(bin(",", &.{ a, b })));
     try rejects(error.UnsupportedNode, ctx.expr(one));
 }
 
@@ -210,7 +212,8 @@ test "multi-arg qualified calls, unary/ternary/cmp, C casts, literals, and retur
     try rejects(error.UnsupportedNode, ctx.expr(flit_bad));
     try expect("(op.neg a)", try ctx.expr(.{ .kind = "UnaryOperator", .op = "-", .children = &.{a} }));
     try expect("(op.not a)", try ctx.expr(.{ .kind = "UnaryOperator", .op = "!", .children = &.{a} }));
-    try rejects(error.UnsupportedOperator, ctx.expr(.{ .kind = "UnaryOperator", .op = "~", .children = &.{a} }));
+    try expect("(op.bitNot a)", try ctx.expr(.{ .kind = "UnaryOperator", .op = "~", .children = &.{a} }));
+    try rejects(error.UnsupportedOperator, ctx.expr(.{ .kind = "UnaryOperator", .op = "*", .children = &.{a} }));
     try expect("(op.select (op.lt a b) a b)", try ctx.expr(.{ .kind = "ConditionalOperator", .children = &.{ bin("<", &.{ a, b }), a, b } }));
     try rejects(error.Arity, ctx.expr(.{ .kind = "ConditionalOperator", .children = &.{ a, b } }));
     try expect("(op.or_ (op.and_ (op.eq a b) (op.ne a b)) (op.ge a b))", try ctx.expr(bin("||", &.{ bin("&&", &.{ bin("==", &.{ a, b }), bin("!=", &.{ a, b }) }), bin(">=", &.{ a, b }) })));
@@ -236,4 +239,88 @@ test "multi-arg qualified calls, unary/ternary/cmp, C casts, literals, and retur
     , out.written());
     r0.case_label = "9";
     try rejects(error.SiteCount, ctx.terms(&out.writer, sw, &.{r0}));
+}
+
+test "typed shift/mod/div, bitwise ops, template unwrapping, compound -= /=, and if_cond soundness" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const src = "bits==4 bits==2 a b";
+    const ctx: m.Context = .{
+        .allocator = alloc,
+        .source = src,
+        .alg_type = "BitAlg α",
+        .spellings = &.{.{ "1", "op.one" }},
+        .record = record,
+    };
+    const subst: N = .{ .kind = "SubstNonTypeTemplateParmExpr", .children = &.{.{ .kind = "ConstantExpr", .children = &.{one} }} };
+    try expect("op.one", try ctx.expr(subst));
+    try expect("(op.bitOr (op.bitAnd a b) (op.bitXor a b))", try ctx.expr(bin("|", &.{ bin("&", &.{ a, b }), bin("^", &.{ a, b }) })));
+    try expect("(op.shl a b)", try ctx.expr(bin("<<", &.{ a, b })));
+
+    // Type-preserving >> / % / /: uint >> and int >> must never lower to the same op.
+    const ua: N = .{ .kind = "DeclRefExpr", .name = "a", .ty = "const unsigned int", .start = 16, .stop = 17 };
+    const ub: N = .{ .kind = "DeclRefExpr", .name = "b", .ty = "uint", .start = 18, .stop = 19 };
+    const sa: N = .{ .kind = "DeclRefExpr", .name = "a", .ty = "int", .start = 16, .stop = 17 };
+    const sb: N = .{ .kind = "DeclRefExpr", .name = "b", .ty = "int", .start = 18, .stop = 19 };
+    const fa: N = .{ .kind = "DeclRefExpr", .name = "a", .ty = "float", .start = 16, .stop = 17 };
+    const fb: N = .{ .kind = "DeclRefExpr", .name = "b", .ty = "float", .start = 18, .stop = 19 };
+
+    const u_shr = try ctx.expr(.{ .kind = "BinaryOperator", .op = ">>", .ty = "uint", .children = &.{ ua, ub } });
+    const s_shr = try ctx.expr(.{ .kind = "BinaryOperator", .op = ">>", .ty = "int", .children = &.{ sa, sb } });
+    try expect("(op.shr_u a b)", u_shr);
+    try expect("(op.shr_s a b)", s_shr);
+    try std.testing.expect(!std.mem.eql(u8, u_shr, s_shr));
+    try rejects(error.AmbiguousOperandType, ctx.expr(.{ .kind = "BinaryOperator", .op = ">>", .ty = "float", .children = &.{ fa, fb } }));
+    try rejects(error.AmbiguousOperandType, ctx.expr(bin(">>", &.{ a, b })));
+
+    try expect("(op.mod_u a b)", try ctx.expr(.{ .kind = "BinaryOperator", .op = "%", .ty = "uint", .children = &.{ ua, ub } }));
+    try expect("(op.mod_s a b)", try ctx.expr(.{ .kind = "BinaryOperator", .op = "%", .ty = "int", .children = &.{ sa, sb } }));
+    try rejects(error.MixedOperandTypes, ctx.expr(.{ .kind = "BinaryOperator", .op = "%", .ty = "uint", .children = &.{ ua, sb } }));
+    try rejects(error.AmbiguousOperandType, ctx.expr(.{ .kind = "BinaryOperator", .op = "%", .ty = "float", .children = &.{ fa, fb } }));
+
+    try expect("(op.div a b)", try ctx.expr(.{ .kind = "BinaryOperator", .op = "/", .ty = "float", .children = &.{ fa, fb } }));
+    try expect("(op.div_u a b)", try ctx.expr(.{ .kind = "BinaryOperator", .op = "/", .ty = "uint", .children = &.{ ua, ub } }));
+    try expect("(op.div_s a b)", try ctx.expr(.{ .kind = "BinaryOperator", .op = "/", .ty = "int", .children = &.{ sa, sb } }));
+    try rejects(error.MixedOperandTypes, ctx.expr(.{ .kind = "BinaryOperator", .op = "/", .ty = "float", .children = &.{ fa, sb } }));
+    try rejects(error.AmbiguousOperandType, ctx.expr(bin("/", &.{ a, b })));
+
+    const cond4: N = .{ .kind = "BinaryOperator", .op = "==", .start = 0, .stop = 7 };
+    const cond2: N = .{ .kind = "BinaryOperator", .op = "==", .start = 8, .stop = 15 };
+    const sub_assign: N = .{ .kind = "CompoundAssignOperator", .op = "-=", .ty = "float", .start = 16, .stop = 19, .children = &.{ fa, fb } };
+    const div_assign: N = .{ .kind = "CompoundAssignOperator", .op = "/=", .ty = "uint", .start = 16, .stop = 19, .children = &.{ ua, ub } };
+    const else_assign: N = .{ .kind = "BinaryOperator", .op = "=", .ty = "float", .start = 16, .stop = 19, .children = &.{ fa, fb } };
+    const runtime_branch: N = .{ .kind = "IfStmt", .is_constexpr = false, .children = &.{ cond2, div_assign, else_assign } };
+    const constexpr_branch: N = .{ .kind = "IfStmt", .is_constexpr = true, .children = &.{ cond4, sub_assign, runtime_branch } };
+
+    // Runtime `if` without an explicit path must fail closed.
+    var out = std.Io.Writer.Allocating.init(alloc);
+    try rejects(error.RuntimeIfRequiresPath, ctx.terms(&out.writer, constexpr_branch, &.{
+        .{ .lhs = "a", .op = "/=", .name = "q2Step", .args = "a b", .if_cond = "bits==2" },
+    }));
+    try rejects(error.RuntimeIfRequiresPath, ctx.terms(&out.writer, constexpr_branch, &.{
+        .{ .lhs = "a", .op = "/=", .name = "q2Step", .args = "a b", .if_cond = "bits==2", .path = "" },
+    }));
+
+    // Compile-time `if constexpr` needs no path; runtime `if` with explicit path tags both def & site.
+    recorded = 0;
+    const rules = [_]m.Rule{
+        .{ .lhs = "a", .op = "-=", .name = "q4Step", .args = "a b", .if_cond = "bits==4" },
+        .{ .lhs = "a", .op = "/=", .name = "q2Step", .args = "a b", .if_cond = "bits==2", .path = "bits2" },
+        .{ .lhs = "a", .op = "=", .name = "fallbackStep", .args = "b", .if_cond = "bits==2", .if_else = true, .path = "other" },
+    };
+    try ctx.terms(&out.writer, constexpr_branch, &rules);
+    try expect(
+        \\def q4Step (op : BitAlg α) (a b : α) := (op.sub a b)
+        \\def q2Step_bits2 (op : BitAlg α) (a b : α) := (op.div_u a b)
+        \\def fallbackStep_other (op : BitAlg α) (b : α) := b
+        \\
+    , out.written());
+    try std.testing.expectEqual(@as(usize, 7), recorded);
+
+    const missing_else: m.Rule = .{ .lhs = "a", .op = "=", .name = "noElse", .args = "b", .if_cond = "bits==9", .if_else = true };
+    try rejects(error.SiteCount, ctx.terms(&out.writer, constexpr_branch, &.{missing_else}));
+    const no_else_if: N = .{ .kind = "IfStmt", .is_constexpr = true, .children = &.{ cond4, sub_assign } };
+    const missing_else2: m.Rule = .{ .lhs = "a", .op = "=", .name = "noElse", .args = "b", .if_cond = "bits==4", .if_else = true };
+    try rejects(error.SiteCount, ctx.terms(&out.writer, no_else_if, &.{missing_else2}));
 }
