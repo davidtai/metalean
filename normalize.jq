@@ -8,6 +8,7 @@ def node:
   {
     kind:(.kind//""), op:(.opcode//""), name:(.referencedDecl.name//.name//""),
     ty:(.type.qualType//""), value:(.value//""|tostring),
+    is_constexpr:(.isConstexpr//false),
     start:(if $raw_start >= $b then ($raw_start - $b) else 0 end),
     stop:(if $raw_stop >= $b then ($raw_stop - $b) else 0 end),
     children:[.inner[]?|node]

@@ -46,8 +46,18 @@ def select_class_record($inst):
     end
   else . end;
 
+def parse_qualified:
+  if contains("::") then
+    split("::") as $parts |
+    if ($parts | length) == 2 and ($parts[0] | length) > 0 and ($parts[1] | length) > 0 then
+      {cls: $parts[0], method: $parts[1], full: .}
+    else
+      error("qualified selector must have exactly two non-empty parts (Class::method): " + .)
+    end
+  else empty end;
+
 ($ARGS.named.select_instantiated // false) as $inst |
-([$names[] | select(contains("::")) | split("::") | {cls: .[0], method: .[1], full: (.[0] + "::" + .[1])}]) as $qualified |
+([$names[] | parse_qualified]) as $qualified |
 unwrap_roots |
 . as $decl |
 (

@@ -11,7 +11,8 @@ fixture='{"inner":[
 actual=$(jq -r --arg file input.metal --argjson base 6 -f inventory.jq <<<"$fixture")
 [[ $actual == $'input.metal\t0\t13\tFunctionDecl\t\ninput.metal\t4\t9\tBinaryOperator\t-' ]]
 jq -e -L . 'include "normalize"; .inner[1] | node | .children[0] |
-    .start == 10 and .stop == 15 and .op == "-" and .ty == "float" and .children == []' <<<"$fixture"
+    .start == 10 and .stop == 15 and .op == "-" and .ty == "float" and .is_constexpr == false and .children == []' <<<"$fixture"
+jq -e -L . 'include "normalize"; node | .is_constexpr == true' <<<'{"kind":"IfStmt","isConstexpr":true,"range":{"begin":{"offset":0},"end":{"offset":2,"tokLen":1}}}' >/dev/null
 
 stream='{"kind":"FunctionDecl","name":"demo_fn","range":{"begin":{"offset":0},"end":{"offset":4,"tokLen":1}}}
 {"kind":"FunctionTemplateDecl","name":"demo_tpl","range":{"begin":{"offset":5},"end":{"offset":20,"tokLen":1}},"inner":[
@@ -160,6 +161,9 @@ fixture="$cls_fixture" bash dump.sh --instantiate '/*inst*/' --select '["GemvKer
 fixture="$cls_fixture" bash dump.sh --templates-only --select '["GemvKernel::run","PlainHelper::step"]' "$tmp/src.metal" | jq -s -e '
   length == 1 and .[0].name == "GemvKernel::run" and .[0].start == 60
 ' >/dev/null
+if fixture="$cls_fixture" bash dump.sh --select '["a::GemvKernel::run"]' "$tmp/src.metal" >/dev/null 2>&1; then exit 1; fi
+if fixture="$cls_fixture" bash dump.sh --select '["GemvKernel::"]' "$tmp/src.metal" >/dev/null 2>&1; then exit 1; fi
+if fixture="$cls_fixture" bash dump.sh --select '["::run"]' "$tmp/src.metal" >/dev/null 2>&1; then exit 1; fi
 
 printf 'float y = a * b;\n' > "$tmp/in.metal"
 bash mutate.sh "$tmp/in.metal" 'a * b' 'b * a' "$tmp/out.metal"

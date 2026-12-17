@@ -20,12 +20,65 @@ fn operator(sym: S) !S {
     return error.UnsupportedOperator;
 }
 
+const TypeClass = enum { float, unsigned_int, signed_int, unknown };
+
+fn classifyType(raw: S) TypeClass {
+    var t = std.mem.trim(u8, raw, " \t");
+    while (true) {
+        const prev = t;
+        for ([_]S{ "const ", "volatile ", "device ", "thread ", "constant ", "threadgroup " }) |q| {
+            if (std.mem.startsWith(u8, t, q)) t = std.mem.trimStart(u8, t[q.len..], " \t");
+        }
+        if (t.len == prev.len) break;
+    }
+    for ([_]S{ "float", "half", "bfloat", "bfloat16_t", "double", "float2", "float4", "half2", "half4", "bfloat2", "bfloat4" }) |f| {
+        if (eq(t, f)) return .float;
+    }
+    for ([_]S{ "uint", "unsigned int", "unsigned short", "unsigned char", "unsigned long", "ushort", "uchar", "ulong", "size_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t" }) |u| {
+        if (eq(t, u)) return .unsigned_int;
+    }
+    for ([_]S{ "int", "short", "char", "long", "ptrdiff_t", "int8_t", "int16_t", "int32_t", "int64_t" }) |i| {
+        if (eq(t, i)) return .signed_int;
+    }
+    return .unknown;
+}
+
+fn typedBinaryOperator(sym: S, res_ty: S, lhs_ty: S, rhs_ty: S) !S {
+    const res_cls = classifyType(if (res_ty.len != 0) res_ty else lhs_ty);
+    const lhs_cls = if (lhs_ty.len != 0) classifyType(lhs_ty) else res_cls;
+    const rhs_cls = if (rhs_ty.len != 0) classifyType(rhs_ty) else res_cls;
+    if (eq(sym, ">>")) {
+        return switch (lhs_cls) {
+            .unsigned_int => "shr_u",
+            .signed_int => "shr_s",
+            .float, .unknown => error.AmbiguousOperandType,
+        };
+    }
+    if (eq(sym, "%")) {
+        if (lhs_cls != rhs_cls) return error.MixedOperandTypes;
+        return switch (res_cls) {
+            .unsigned_int => "mod_u",
+            .signed_int => "mod_s",
+            .float, .unknown => error.AmbiguousOperandType,
+        };
+    }
+    if (eq(sym, "/") or eq(sym, "operator/") or eq(sym, "/=")) {
+        if (lhs_cls != rhs_cls) return error.MixedOperandTypes;
+        return switch (res_cls) {
+            .float => "div",
+            .unsigned_int => "div_u",
+            .signed_int => "div_s",
+            .unknown => error.AmbiguousOperandType,
+        };
+    }
+    return exprOperator(sym);
+}
+
 fn exprOperator(sym: S) !S {
     for ([_][2][]const u8{
         .{ "==", "eq" }, .{ "!=", "ne" }, .{ "<", "lt" }, .{ "<=", "le" },
         .{ ">", "gt" }, .{ ">=", "ge" }, .{ "&&", "and_" }, .{ "||", "or_" },
-        .{ "&", "bitAnd" }, .{ "|", "bitOr" }, .{ "^", "bitXor" },
-        .{ "<<", "shl" }, .{ ">>", "shr" }, .{ "%", "mod" },
+        .{ "&", "bitAnd" }, .{ "|", "bitOr" }, .{ "^", "bitXor" }, .{ "<<", "shl" },
     }) |p| {
         if (std.mem.eql(u8, sym, p[0])) return p[1];
     }
@@ -44,6 +97,7 @@ pub const Node = struct {
     name: S = "",
     ty: S = "",
     value: S = "",
+    is_constexpr: bool = false,
     start: usize = 0,
     stop: usize = 0,
     children: []const Node = &.{},
@@ -150,6 +204,7 @@ pub const Rule = struct {
     case_label: ?S = null,
     if_cond: ?S = null,
     if_else: bool = false,
+    path: ?S = null,
 };
 
 pub fn rule(lhs: S, op: S, name: S, args: S) Rule {
@@ -267,7 +322,7 @@ pub const Context = struct {
             const offset: usize = @intFromBool(n.is("CXXOperatorCallExpr"));
             if (n.children.len != offset + 2) return error.Arity;
             const symbol = if (offset == 1) (try n.children[0].strip()).name else n.op;
-            const field = try exprOperator(symbol);
+            const field = try typedBinaryOperator(symbol, n.ty, n.children[offset].ty, n.children[offset + 1].ty);
             return std.fmt.allocPrint(ctx.allocator, "(op.{s} {s} {s})", .{
                 field, try ctx.expr(n.children[offset]), try ctx.expr(n.children[offset + 1]),
             });
@@ -289,6 +344,10 @@ pub const Context = struct {
         }
         if (r.if_cond) |cond| {
             if (n.is("IfStmt") and n.children.len >= 2 and eq(try ctx.compact(n.children[0]), cond)) {
+                if (!n.is_constexpr) {
+                    const p = r.path orelse return error.RuntimeIfRequiresPath;
+                    if (p.len == 0) return error.RuntimeIfRequiresPath;
+                }
                 var inner_rule = r;
                 inner_rule.if_cond = null;
                 inner_rule.if_else = false;
@@ -321,14 +380,17 @@ pub const Context = struct {
         if (r.requires_ref) |ref| if (!rhs.refers(ref)) return;
         if (r.excludes_ref) |ref| if (rhs.refers(ref)) return;
         var term = try ctx.expr(rhs);
-        const compound_field: ?S = if (eq(r.op, "+=")) "add" else if (eq(r.op, "-=")) "sub" else if (eq(r.op, "*=")) "mul" else if (eq(r.op, "/=")) "div" else null;
+        const compound_field: ?S = if (eq(r.op, "+=")) "add" else if (eq(r.op, "-=")) "sub" else if (eq(r.op, "*=")) "mul" else if (eq(r.op, "/=")) try typedBinaryOperator("/=", n.ty, n.children[0].ty, n.children[1].ty) else null;
         if (compound_field) |field| {
             term = try std.fmt.allocPrint(ctx.allocator, "(op.{s} {s} {s})", .{ field, try ctx.expr(n.children[0]), term });
         }
         if (result.term) |old| if (!eq(old, term)) return error.InconsistentSites;
         const site = if (compound_field != null) n else inner;
         _ = try site.text(ctx.source);
-        if (ctx.record) |record| record(site.start, site.stop, r.name);
+        if (ctx.record) |record| {
+            const site_name = if (r.path) |p| try std.fmt.allocPrint(ctx.allocator, "{s}[path={s}]", .{ r.name, p }) else r.name;
+            record(site.start, site.stop, site_name);
+        }
         result.term = term;
         result.seen += 1;
     }
@@ -339,7 +401,11 @@ pub const Context = struct {
             var result: Result = .{};
             try ctx.visit(root, r, &result);
             if (result.seen != r.count) return error.SiteCount;
-            try out.print("def {s} (op : {s}) ({s} : α) := {s}\n", .{ r.name, ctx.alg_type, r.args, result.term.? });
+            if (r.path) |p| {
+                try out.print("def {s}_{s} (op : {s}) ({s} : α) := {s}\n", .{ r.name, p, ctx.alg_type, r.args, result.term.? });
+            } else {
+                try out.print("def {s} (op : {s}) ({s} : α) := {s}\n", .{ r.name, ctx.alg_type, r.args, result.term.? });
+            }
         }
     }
 };
