@@ -54,6 +54,68 @@ if status_code=1 bash dump.sh input.metal >/dev/null; then exit 1; fi
 if bash dump.sh --base -1 input.metal 2>/dev/null; then exit 1; fi
 if bash dump.sh --templates-only input.metal 2>/dev/null; then exit 1; fi
 if bash dump.sh --select '["demo_fn"]' --filter "$tmp/filter.jq" input.metal 2>/dev/null; then exit 1; fi
+if bash dump.sh --kernels --inventory input.metal 2>/dev/null; then exit 1; fi
+if bash dump.sh --kernels --select '["demo_fn"]' input.metal 2>/dev/null; then exit 1; fi
+if bash dump.sh --prelude "$tmp/missing.metal" input.metal 2>/dev/null; then exit 1; fi
+
+# Test --kernels discovery across kernels, helpers with switch cases, templates,
+# explicit instantiations, namespaces, functor structs, and class templates.
+kernel_fixture='{"kind":"TranslationUnitDecl","inner":[
+  {"kind":"FunctionDecl","name":"inc_fn","range":{"begin":{"offset":0,"includedFrom":{"file":"hdr.h"}},"end":{"offset":5,"tokLen":1}},"inner":[{"kind":"CompoundStmt"}]},
+  {"kind":"FunctionDecl","name":"k_plain","range":{"begin":{"offset":10},"end":{"offset":40,"tokLen":1}},"inner":[
+    {"kind":"MetalKernelAttr","range":{"begin":{"offset":10},"end":{"offset":16,"tokLen":1}}},
+    {"kind":"CompoundStmt"}
+  ]},
+  {"kind":"FunctionDecl","name":"helper_switch","range":{"begin":{"offset":42},"end":{"offset":80,"tokLen":1}},"inner":[
+    {"kind":"CompoundStmt","inner":[
+      {"kind":"SwitchStmt","inner":[
+        {"kind":"CaseStmt","inner":[{"kind":"ConstantExpr","value":"0"}]},
+        {"kind":"CaseStmt","inner":[{"kind":"IntegerLiteral","value":"7"}]}
+      ]}
+    ]}
+  ]},
+  {"kind":"NamespaceDecl","name":"ns","inner":[
+    {"kind":"FunctionTemplateDecl","name":"tpl_k","range":{"begin":{"offset":85},"end":{"offset":130,"tokLen":1}},"inner":[
+      {"kind":"FunctionDecl","name":"tpl_k","range":{"begin":{"offset":90},"end":{"offset":130,"tokLen":1}},"inner":[
+        {"kind":"MetalKernelAttr","range":{"begin":{"offset":90},"end":{"offset":96,"tokLen":1}}},
+        {"kind":"CompoundStmt"}
+      ]},
+      {"kind":"FunctionDecl","name":"tpl_k","range":{"begin":{"expansionLoc":{"offset":135}},"end":{"expansionLoc":{"offset":170,"tokLen":1}}},"inner":[
+        {"kind":"TemplateArgument","type":{"qualType":"bfloat"}},
+        {"kind":"TemplateArgument","value":"32"},
+        {"kind":"MetalHostNameAttr","range":{"begin":{"expansionLoc":{"offset":140}},"end":{"expansionLoc":{"offset":155,"tokLen":1}}},"inner":[
+          {"kind":"StringLiteral","value":"\"my_host_k\""}
+        ]},
+        {"kind":"MetalKernelAttr","range":{"begin":{"expansionLoc":{"offset":156}},"end":{"expansionLoc":{"offset":162,"tokLen":1}}}}
+      ]}
+    ]}
+  ]},
+  {"kind":"CXXRecordDecl","name":"LogAddExp","completeDefinition":true,"range":{"begin":{"offset":180},"end":{"offset":220,"tokLen":1}},"inner":[
+    {"kind":"FunctionTemplateDecl","name":"operator()"}
+  ]},
+  {"kind":"ClassTemplateDecl","name":"SumOp","range":{"begin":{"offset":225},"end":{"offset":260,"tokLen":1}},"inner":[
+    {"kind":"CXXRecordDecl","name":"SumOp","completeDefinition":true}
+  ]}
+]}'
+krows=$(fixture="$kernel_fixture" bash dump.sh --kernels --file demo.metal --base 10 demo.metal)
+printf '%s\n' "$krows" | jq -s -e '
+  length == 6
+  and (map(.kind) == ["kernel","function","kernel_template","kernel_instantiation","functor_struct","class_template"])
+  and (.[0] | .name == "k_plain" and .start == 0 and .stop == 31 and .file == "demo.metal")
+  and (.[1] | .name == "helper_switch" and .switch_cases == ["0","7"])
+  and (.[2] | .name == "ns::tpl_k" and .short_name == "tpl_k")
+  and (.[3] | .name == "ns::tpl_k" and .host_name == "\"my_host_k\"" and .template_args == ["bfloat","32"] and .template_start == 75 and .template_stop == 121)
+  and (.[4] | .name == "LogAddExp")
+  and (.[5] | .name == "SumOp")
+' >/dev/null
+
+# Test --prelude and --instantiate offset adjustment & instantiated template selection.
+printf '/*pre*/\n' > "$tmp/pre.metal"
+printf 'kernel void body() {}\n' > "$tmp/src.metal"
+fixture="$stream" bash dump.sh --prelude "$tmp/pre.metal" --instantiate 'template void demo_tpl<int>();' --select '["demo_tpl"]' "$tmp/src.metal" | jq -s -e '
+  length == 1 and .[0].name == "demo_tpl" and .[0].start == 13 and .[0].stop == 21
+' >/dev/null
+grep -Fxq -- '-Wno-pragma-once-outside-header' "$log"
 
 printf 'float y = a * b;\n' > "$tmp/in.metal"
 bash mutate.sh "$tmp/in.metal" 'a * b' 'b * a' "$tmp/out.metal"
