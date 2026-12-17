@@ -362,6 +362,7 @@ pub const Context = struct {
             return;
         }
         for (n.children) |c| try ctx.visit(c, r, result);
+        var lhs_node: ?Node = null;
         const rhs = if (eq(r.op, "return")) blk: {
             if (!n.is("ReturnStmt")) return;
             break :blk try n.only();
@@ -369,10 +370,18 @@ pub const Context = struct {
             if (!n.is("VarDecl") or !eq(n.name, r.lhs)) return;
             if (n.children.len == 0) return error.Arity;
             break :blk n.children[n.children.len - 1];
+        } else if (n.is("CXXOperatorCallExpr")) blk: {
+            if (n.children.len != 3) return;
+            const op_name = (try n.children[0].strip()).name;
+            if (!std.mem.startsWith(u8, op_name, "operator") or !eq(op_name["operator".len..], r.op)) return;
+            if (!eq(try ctx.compact(n.children[1]), r.lhs)) return;
+            lhs_node = n.children[1];
+            break :blk n.children[2];
         } else blk: {
             if (!eq(n.op, r.op)) return;
             if (n.children.len != 2) return error.Arity;
             if (!eq(try ctx.compact(n.children[0]), r.lhs)) return;
+            lhs_node = n.children[0];
             break :blk n.children[1];
         };
         const inner = try rhs.strip();
@@ -380,9 +389,9 @@ pub const Context = struct {
         if (r.requires_ref) |ref| if (!rhs.refers(ref)) return;
         if (r.excludes_ref) |ref| if (rhs.refers(ref)) return;
         var term = try ctx.expr(rhs);
-        const compound_field: ?S = if (eq(r.op, "+=")) "add" else if (eq(r.op, "-=")) "sub" else if (eq(r.op, "*=")) "mul" else if (eq(r.op, "/=")) try typedBinaryOperator("/=", n.ty, n.children[0].ty, n.children[1].ty) else null;
+        const compound_field: ?S = if (eq(r.op, "+=")) "add" else if (eq(r.op, "-=")) "sub" else if (eq(r.op, "*=")) "mul" else if (eq(r.op, "/=")) try typedBinaryOperator("/=", n.ty, lhs_node.?.ty, rhs.ty) else null;
         if (compound_field) |field| {
-            term = try std.fmt.allocPrint(ctx.allocator, "(op.{s} {s} {s})", .{ field, try ctx.expr(n.children[0]), term });
+            term = try std.fmt.allocPrint(ctx.allocator, "(op.{s} {s} {s})", .{ field, try ctx.expr(lhs_node.?), term });
         }
         if (result.term) |old| if (!eq(old, term)) return error.InconsistentSites;
         const site = if (compound_field != null) n else inner;
