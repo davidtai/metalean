@@ -14,9 +14,12 @@ consumer-supplied JSON specification.
   (`extract <spec.json> <out_dir> <source1> <dump1> [<source2> <dump2> ...]`).
 - `dump.sh`: runs `xcrun -sdk macosx metal -fsyntax-only -Xclang -ast-dump=json`
   and applies `normalize.jq`, `select.jq` (`--select`, `--templates-only`),
-  a custom `--filter`, or `inventory.jq` (`--inventory`), with optional `-I`
-  include directories, `--std`, `--prefix`, `--file`, and `--base`.
-- `normalize.jq`, `select.jq`, `inventory.jq`: generic Clang-JSON filters.
+  `kernels.jq` (`--kernels`), a custom `--filter`, or `inventory.jq`
+  (`--inventory`), with optional `-I` include directories, `--prelude` header
+  prepending, `--instantiate` concrete template instantiations, `--std`,
+  `--prefix`, `--file`, and `--base`.
+- `normalize.jq`, `select.jq`, `inventory.jq`, `kernels.jq`: generic Clang-JSON
+  filters.
 - `category.rb`: defines `MetaLean::EXTENSION` (`'.metal'`),
   `MetaLean.category(kind, op)`, and `MetaLean.classify(kind, op, text)`
   (refining Metal/C++ cast calls such as `as_type`, `static_cast`,

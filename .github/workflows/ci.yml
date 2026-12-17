@@ -33,3 +33,52 @@ jobs:
       - run: ruby coverage.rb
       - run: bash test-filters.sh
       - run: ruby test-category.rb
+      - name: Smoke test --kernels, --prelude, and --instantiate with Metal Clang
+        run: |
+          if ! xcrun -sdk macosx metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          tmp=$(mktemp -d)
+          cat > "$tmp/pre.h" <<'MSL'
+          #include <metal_stdlib>
+          using namespace metal;
+          MSL
+          cat > "$tmp/demo.h" <<'MSL'
+          #pragma once
+          inline float helper_sw(float x, uint op) {
+            switch (op) {
+              case 0u: return x + 1.0f;
+              case 2u: return x * 2.0f;
+              default: return x;
+            }
+          }
+          kernel void plain_k(device float* out [[buffer(0)]], uint tid [[thread_position_in_grid]]) {
+            out[tid] = helper_sw(out[tid], 0u);
+          }
+          #define MAKE_K(NAME) kernel void NAME(device float* out [[buffer(0)]]) { out[0] = 0.0f; }
+          MAKE_K(macro_k)
+          namespace demo_ns {
+          template <typename T, int N>
+          [[kernel]] void tpl_k(device T* out [[buffer(0)]]) {
+            if constexpr (N > 1) { out[0] = T(N); } else { out[0] = T(0); }
+          }
+          }
+          template [[host_name("tpl_k_f32_4")]] [[kernel]]
+          decltype(demo_ns::tpl_k<float, 4>) demo_ns::tpl_k<float, 4>;
+          struct AddOp {
+            template <typename T>
+            T operator()(T a, T b) thread { return a + b; }
+          };
+          MSL
+          rows=$(bash dump.sh --kernels --prelude "$tmp/pre.h" --file demo.h "$tmp/demo.h")
+          echo "$rows"
+          printf '%s\n' "$rows" | jq -s -e '
+            (any(.[]; .kind == "kernel" and .name == "plain_k"))
+            and (any(.[]; .kind == "kernel" and .name == "macro_k"))
+            and (any(.[]; .kind == "function" and .name == "helper_sw" and .switch_cases == ["0","2"]))
+            and (any(.[]; .kind == "kernel_template" and .name == "demo_ns::tpl_k"))
+            and (any(.[]; .kind == "kernel_instantiation" and .name == "demo_ns::tpl_k" and .template_args == ["float","4"]))
+            and (any(.[]; .kind == "functor_struct" and .name == "AddOp"))
+          '
+          inst=$(bash dump.sh --prelude "$tmp/pre.h" --instantiate 'template [[kernel]] decltype(demo_ns::tpl_k<bfloat, 2>) demo_ns::tpl_k<bfloat, 2>;' --select '["tpl_k"]' "$tmp/demo.h")
+          printf '%s\n' "$inst" | jq -s -e 'length >= 1 and any(.[]; .name == "tpl_k")'
