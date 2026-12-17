@@ -6,6 +6,6 @@ def walk_source:
      and $a.offset >= $base then
     [$file, ($a.offset - $base), ($b.offset+$b.tokLen - $base), .kind, (.opcode//"")] | @tsv
    else empty end),
-  (.inner[]? | select(.isImplicit != true) | walk_source);
-.inner[] | select(.loc.offset != null and .loc.includedFrom == null and .isImplicit != true)
+  (.inner[]? | walk_source);
+.inner[] | select(.loc.offset != null and .loc.includedFrom == null)
 | walk_source

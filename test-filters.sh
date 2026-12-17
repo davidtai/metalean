@@ -5,11 +5,11 @@ fixture='{"inner":[
   {"kind":"FunctionDecl","loc":{"offset":2,"includedFrom":{"file":"other"}},"range":{"begin":{"offset":2},"end":{"offset":4,"tokLen":1}}},
   {"kind":"FunctionDecl","name":"demo_fn","loc":{"offset":6},"range":{"begin":{"offset":6},"end":{"offset":18,"tokLen":1}},"inner":[
     {"kind":"BinaryOperator","type":{"qualType":"float"},"opcode":"-","range":{"begin":{"offset":10},"end":{"offset":14,"tokLen":1}}},
-    {"kind":"ImplicitCastExpr","isImplicit":true,"range":{"begin":{"offset":10},"end":{"offset":10,"tokLen":1}}}
+    {"kind":"ImplicitCastExpr","castKind":"FloatingCast","range":{"begin":{"offset":10},"end":{"offset":10,"tokLen":1}}}
   ]}
 ]}'
 actual=$(jq -r --arg file input.metal --argjson base 6 -f inventory.jq <<<"$fixture")
-[[ $actual == $'input.metal\t0\t13\tFunctionDecl\t\ninput.metal\t4\t9\tBinaryOperator\t-' ]]
+[[ $actual == $'input.metal\t0\t13\tFunctionDecl\t\ninput.metal\t4\t9\tBinaryOperator\t-\ninput.metal\t4\t5\tImplicitCastExpr\t' ]]
 jq -e -L . 'include "normalize"; .inner[1] | node | .children[0] |
     .start == 10 and .stop == 15 and .op == "-" and .ty == "float" and .is_constexpr == false and .children == []' <<<"$fixture"
 jq -e -L . 'include "normalize"; node | .is_constexpr == true' <<<'{"kind":"IfStmt","isConstexpr":true,"range":{"begin":{"offset":0},"end":{"offset":2,"tokLen":1}}}' >/dev/null
@@ -164,6 +164,40 @@ fixture="$cls_fixture" bash dump.sh --templates-only --select '["GemvKernel::run
 if fixture="$cls_fixture" bash dump.sh --select '["a::GemvKernel::run"]' "$tmp/src.metal" >/dev/null 2>&1; then exit 1; fi
 if fixture="$cls_fixture" bash dump.sh --select '["GemvKernel::"]' "$tmp/src.metal" >/dev/null 2>&1; then exit 1; fi
 if fixture="$cls_fixture" bash dump.sh --select '["::run"]' "$tmp/src.metal" >/dev/null 2>&1; then exit 1; fi
+
+# X22: a kernel placed in an included local header is discovered (with or
+# without --include-prefix), while system SDK headers are never emitted and an
+# included file with no resolvable path is skipped.
+hdr_fixture='{"kind":"TranslationUnitDecl","inner":[
+  {"kind":"FunctionDecl","name":"hdr_kernel","loc":{"offset":10,"file":"src/metal/qs_common.h","includedFrom":{"file":"demo.metal"}},"range":{"begin":{"offset":0,"includedFrom":{"file":"demo.metal"}},"end":{"offset":40,"tokLen":1,"includedFrom":{"file":"demo.metal"}}},"inner":[
+    {"kind":"MetalKernelAttr","range":{"begin":{"offset":0,"includedFrom":{"file":"demo.metal"}},"end":{"offset":6,"tokLen":1,"includedFrom":{"file":"demo.metal"}}}},
+    {"kind":"CompoundStmt"}
+  ]},
+  {"kind":"FunctionDecl","name":"sys_fn","loc":{"offset":10,"file":"/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/math.h","includedFrom":{"file":"demo.metal"}},"range":{"begin":{"offset":0,"includedFrom":{"file":"demo.metal"}},"end":{"offset":20,"tokLen":1,"includedFrom":{"file":"demo.metal"}}},"inner":[{"kind":"CompoundStmt"}]},
+  {"kind":"FunctionDecl","name":"unknown_hdr_fn","loc":{"includedFrom":{"file":"demo.metal"}},"range":{"begin":{"includedFrom":{"file":"demo.metal"}},"end":{"tokLen":1,"includedFrom":{"file":"demo.metal"}}},"inner":[{"kind":"CompoundStmt"}]},
+  {"kind":"FunctionDecl","name":"main_kernel","loc":{"offset":100,"file":"demo.metal","includedFrom":{"file":"other.h"}},"range":{"begin":{"offset":90,"file":"demo.metal","includedFrom":{"file":"other.h"}},"end":{"offset":130,"tokLen":1,"file":"demo.metal","includedFrom":{"file":"other.h"}}},"inner":[
+    {"kind":"MetalKernelAttr","range":{"begin":{"offset":90,"file":"demo.metal","includedFrom":{"file":"other.h"}},"end":{"offset":96,"tokLen":1,"file":"demo.metal","includedFrom":{"file":"other.h"}}}},
+    {"kind":"CompoundStmt"}
+  ]},
+  {"kind":"FunctionDecl","name":"plain_main","loc":{"offset":100,"file":"demo.metal"},"range":{"begin":{"offset":90,"file":"demo.metal"},"end":{"offset":130,"tokLen":1,"file":"demo.metal"}},"inner":[{"kind":"CompoundStmt"}]}
+]}'
+hrow_names=$(fixture="$hdr_fixture" bash dump.sh --kernels --file demo.metal demo.metal | jq -r '.name' | tr '\n' ' ')
+[[ $hrow_names == 'hdr_kernel plain_main ' ]]
+hrow_prefixed=$(fixture="$hdr_fixture" bash dump.sh --kernels --include-prefix src/metal --file demo.metal demo.metal | jq -r '.name' | tr '\n' ' ')
+[[ $hrow_prefixed == 'hdr_kernel main_kernel plain_main ' ]]
+hrow_files=$(fixture="$hdr_fixture" bash dump.sh --kernels --include-prefix src/metal --file demo.metal demo.metal | jq -r '"\(.name)=\(.file)=\(.main)"' | tr '\n' ' ')
+[[ $hrow_files == 'hdr_kernel=src/metal/qs_common.h=false main_kernel=demo.metal=false plain_main=demo.metal=true ' ]]
+
+# X23: inventory includes implicit casts so a float->half conversion is a site
+# and category.rb classifies it as a cast.
+inv_cast_fixture='{"loc":{"offset":0,"file":"k.metal"},"kind":"TranslationUnitDecl","inner":[
+  {"kind":"FunctionDecl","name":"f","loc":{"offset":0,"file":"k.metal"},"range":{"begin":{"offset":0,"file":"k.metal"},"end":{"offset":12,"tokLen":1,"file":"k.metal"}},"inner":[
+    {"kind":"ImplicitCastExpr","castKind":"FloatingCast","range":{"begin":{"offset":4,"file":"k.metal"},"end":{"offset":6,"tokLen":1,"file":"k.metal"}}}
+  ]}
+]}'
+inv_out=$(jq -r --arg file k.metal --argjson base 0 -f inventory.jq <<<"$inv_cast_fixture")
+[[ $inv_out == $'k.metal\t0\t12\tFunctionDecl\t\nk.metal\t4\t7\tImplicitCastExpr\t' ]]
+[[ $(ruby -I. -rcategory -e 'print MetaLean.category("ImplicitCastExpr", nil)') == cast ]]
 
 printf 'float y = a * b;\n' > "$tmp/in.metal"
 bash mutate.sh "$tmp/in.metal" 'a * b' 'b * a' "$tmp/out.metal"

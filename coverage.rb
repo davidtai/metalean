@@ -103,7 +103,7 @@ Dir.mktmpdir do |d|
       tracked_decl = { kind: 'FunctionDecl', name: 'tracked', children: [] }.merge(span_of(src_text, 'void tracked(){}'))
 
       dump_path = "#{d}/dump.json"
-      rows = [scale_decl, plain_decl, table_decl, round_decl, tracked_decl].map { |n| JSON.generate(n) }
+      rows = [scale_decl, plain_decl, table_decl, round_decl].map { |n| JSON.generate(n) }
       File.write(dump_path, rows.join("\n") + "\n")
 
       spec = {
@@ -122,11 +122,11 @@ Dir.mktmpdir do |d|
           },
           {
             name: 'plain',
+            leaves: [{ from: 'j', to: 'j' }, { from: 'k', to: 'k' }],
             rules: [{ lhs: 'p', op: '=', name: 'plainTerm', args: 'j k' }]
           },
           { name: 'table', numbers: 'nums' },
-          { name: 'round_fn', round_nearest_even: { var_name: 'r', input: 'm', name: 'roundVal' } },
-          { name: 'tracked' }
+          { name: 'round_fn', round_nearest_even: { var_name: 'r', input: 'm', name: 'roundVal' } }
         ]
       }
       spec_path = "#{d}/spec.json"
@@ -148,11 +148,48 @@ Dir.mktmpdir do |d|
       bad_scale = { kind: 'FunctionDecl', name: 'scale', children: [bad_leaf_assign] }.merge(span_of(src_text, 'out[i]=w*T(x)'))
       File.write(bad_dump, JSON.generate(bad_scale) + "\n")
       _, err = check.call([spec_path, d, src_path, bad_dump], false)
-      abort 'accepted unknown leaf' unless err.include?('scale: UnknownLeaf')
+      abort 'accepted unknown leaf' unless err.include?('scale: UnverifiedNode') && err.include?('unverified(DeclRefExpr, 0)')
 
-      File.write(bad_dump, rows[0..2].join("\n") + "\n")
+      # X15: an unconsumed statement in a ruled declaration fails closed.
+      unmatched = bin.call('=', ref.call('p'), bin.call('+', ref.call('j'), ref.call('k'), 'j+k'), 'p=j+k')
+      extra_scale = { kind: 'FunctionDecl', name: 'scale', children: [assign_scale, reduce, unmatched] }.merge(span_of(src_text, 'out[i]=w*T(x);acc+=shuf(acc,8);p=j+k'))
+      File.write(bad_dump, JSON.generate(extra_scale) + "\n")
       _, err = check.call([spec_path, d, src_path, bad_dump], false)
-      abort 'accepted missing decls' unless err.include?('expected 5 declarations, got 3')
+      abort 'accepted unconsumed node' unless err.include?('scale: UnverifiedNode') && err.include?('unverified(BinaryOperator, 0)')
+
+      # X17: a span-only declaration with no modeled feature fails closed.
+      unmodeled_spec = { declarations: [{ name: 'tracked' }] }
+      unmodeled_spec_path = "#{d}/unmodeled.json"
+      File.write(unmodeled_spec_path, JSON.generate(unmodeled_spec))
+      tracked_dump = "#{d}/tracked.json"
+      File.write(tracked_dump, JSON.generate(tracked_decl) + "\n")
+      _, err = check.call([unmodeled_spec_path, d, src_path, tracked_dump], false)
+      abort 'accepted span-only declaration' unless err.include?('tracked: UnmodeledDeclaration')
+
+      # X11/X13: cast and call rules with an empty field are rejected at load.
+      empty_cast_spec = { casts: [{ ty: 'T', field: '' }], declarations: [] }
+      File.write(bad_dump, JSON.generate(empty_cast_spec))
+      _, err = check.call([bad_dump, d, src_path, rows[0]], false)
+      abort 'accepted empty cast field' unless err.include?("cast rule for 'T' has an empty field")
+      empty_call_spec = { declarations: [{ name: 'plain', calls: [{ name: 'shuf', arity: 2, field: '' }], leaves: [{ from: 'j', to: 'j' }, { from: 'k', to: 'k' }], rules: [{ lhs: 'p', op: '=', name: 'plainTerm', args: 'j k' }] }] }
+      File.write(bad_dump, JSON.generate(empty_call_spec))
+      _, err = check.call([bad_dump, d, src_path, rows[1]], false)
+      abort 'accepted empty call field' unless err.include?("call rule for 'shuf' has an empty field")
+      top_call_spec = { calls: [{ name: 'shuf', arity: 2, field: '' }], declarations: [] }
+      File.write(bad_dump, JSON.generate(top_call_spec))
+      _, err = check.call([bad_dump, d, src_path, rows[1]], false)
+      abort 'accepted top-level empty call field' unless err.include?("call rule for 'shuf' has an empty field")
+      decl_cast_spec = { declarations: [{ name: 'scale', casts: [{ ty: 'T', field: '' }], leaves: [{ from: 'w', to: 'w' }, { from: 'x', to: 'x' }], rules: [{ lhs: 'out[i]', op: '=', name: 'scaleTerm', args: 'w x' }] }] }
+      File.write(bad_dump, JSON.generate(decl_cast_spec))
+      _, err = check.call([bad_dump, d, src_path, rows[0]], false)
+      abort 'accepted declaration empty cast field' unless err.include?("cast rule for 'T' has an empty field")
+      File.write(bad_dump, rows[1] + "\n" + rows[1] + "\n")
+      _, err = check.call([spec_path, d, src_path, bad_dump], false)
+      abort 'accepted duplicated declaration' unless err.include?('ambiguous declaration plain')
+
+      File.write(bad_dump, rows[0..1].join("\n") + "\n")
+      _, err = check.call([spec_path, d, src_path, bad_dump], false)
+      abort 'accepted missing decls' unless err.include?('expected 4 declarations, got 2')
     end
     printf "%s: %d/%d (%.2f%%), missed %s\n",source,hit.size,emitted.size,100.0*hit.size/emitted.size,(emitted-hit).to_a.inspect
     abort 'below 95% line coverage' if hit.size*100 < emitted.size*95

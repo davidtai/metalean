@@ -2,11 +2,12 @@
 set -euo pipefail
 dir=$(cd "$(dirname "$0")" && pwd -P)
 usage() {
-    echo 'usage: dump.sh [--std 3.2] [--prefix SYMBOL] [-I DIR] [--prelude FILE] [--instantiate CODE] [--select FILE_OR_JSON] [--templates-only] [--filter FILE | --inventory | --kernels] [--file LABEL] [--base BYTES] SOURCE' >&2
+    echo 'usage: dump.sh [--std 3.2] [--prefix SYMBOL] [-I DIR] [--include-prefix DIR] [--prelude FILE] [--instantiate CODE] [--select FILE_OR_JSON] [--templates-only] [--filter FILE | --inventory | --kernels] [--file LABEL] [--base BYTES] SOURCE' >&2
     exit 2
 }
 standard=3.2 prefix= filter= select_arg= templates_only=false label= base=0 inventory=0 kernels=0
 includes=()
+include_prefixes=()
 preludes=()
 instantiations=()
 while [[ $# -gt 0 ]]; do
@@ -22,6 +23,7 @@ while [[ $# -gt 0 ]]; do
         --std) standard=${2#metal} ;;
         --prefix|--tag) prefix=$2 ;;
         -I|--include-dir) includes+=(-I "$2") ;;
+        --include-prefix) include_prefixes+=("$2") ;;
         --prelude) preludes+=("$2") ;;
         --instantiate) instantiations+=("$2") ;;
         --select) select_arg=$2 ;;
@@ -75,7 +77,11 @@ if [[ $inventory == 1 ]]; then
     args+=(-r -f "$dir/inventory.jq")
 elif [[ $kernels == 1 ]]; then
     [[ -z $filter && -z $select_arg && $templates_only == false ]] || usage
-    args+=(-c -f "$dir/kernels.jq")
+    prefixes_json='[]'
+    if [[ ${#include_prefixes[@]} -gt 0 ]]; then
+        prefixes_json=$(printf '%s\n' "${include_prefixes[@]}" | jq -R . | jq -s -c .)
+    fi
+    args+=(--argjson include_prefixes "$prefixes_json" -c -f "$dir/kernels.jq")
 elif [[ -n $filter ]]; then
     [[ -z $select_arg && $templates_only == false ]] || usage
     args+=(-c -f "$filter")

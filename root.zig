@@ -62,7 +62,7 @@ fn typedBinaryOperator(sym: S, res_ty: S, lhs_ty: S, rhs_ty: S) !S {
             .float, .unknown => error.AmbiguousOperandType,
         };
     }
-    if (eq(sym, "/") or eq(sym, "operator/") or eq(sym, "/=")) {
+    if (eq(sym, "/") or eq(sym, "operator/")) {
         if (lhs_cls != rhs_cls) return error.MixedOperandTypes;
         return switch (res_cls) {
             .float => "div",
@@ -91,6 +91,36 @@ fn eq(a: S, b: S) bool {
     return std.mem.eql(u8, a, b);
 }
 
+fn transparent(kind: S) bool {
+    return eq(kind, "ParenExpr") or eq(kind, "SubstNonTypeTemplateParmExpr") or eq(kind, "ConstantExpr");
+}
+
+fn container(kind: S) bool {
+    return eq(kind, "CompoundStmt") or eq(kind, "DeclStmt");
+}
+
+fn control(kind: S) bool {
+    for ([_]S{ "IfStmt", "SwitchStmt", "CaseStmt", "DefaultStmt", "ForStmt", "WhileStmt", "DoStmt" }) |k| {
+        if (eq(kind, k)) return true;
+    }
+    return false;
+}
+
+fn ignored(kind: S) bool {
+    if (eq(kind, "ParmVarDecl") or eq(kind, "TemplateArgument") or eq(kind, "NullStmt")) return true;
+    if (std.mem.endsWith(u8, kind, "Attr") or std.mem.endsWith(u8, kind, "Comment")) return true;
+    return false;
+}
+
+fn compoundBase(op: S) ?S {
+    if (op.len < 2 or op[op.len - 1] != '=') return null;
+    const base = op[0 .. op.len - 1];
+    for ([_]S{ "+", "-", "*", "/", "%", "<<", ">>", "&", "|", "^" }) |b| {
+        if (eq(base, b)) return b;
+    }
+    return null;
+}
+
 pub const Node = struct {
     kind: S,
     op: S = "",
@@ -100,6 +130,7 @@ pub const Node = struct {
     is_constexpr: bool = false,
     start: usize = 0,
     stop: usize = 0,
+    line: usize = 0,
     children: []const Node = &.{},
 
     pub fn is(n: Node, k: S) bool {
@@ -118,11 +149,7 @@ pub const Node = struct {
 
     pub fn strip(n: Node) !Node {
         var a = n;
-        while (a.is("ParenExpr") or a.is("ImplicitCastExpr") or
-            a.is("SubstNonTypeTemplateParmExpr") or a.is("ConstantExpr"))
-        {
-            a = try a.only();
-        }
+        while (transparent(a.kind)) a = try a.only();
         return a;
     }
 
@@ -138,12 +165,6 @@ pub const Node = struct {
         return std.fmt.parseInt(u32, a.value, 10);
     }
 
-    pub fn refers(n: Node, name: S) bool {
-        if (n.is("DeclRefExpr") and eq(n.name, name)) return true;
-        for (n.children) |c| if (c.refers(name)) return true;
-        return false;
-    }
-
     pub fn findInit(n: Node, name: S, found: *?Node) !void {
         if (n.is("VarDecl") and eq(n.name, name)) {
             if (found.* != null) return error.DuplicateBinding;
@@ -152,26 +173,72 @@ pub const Node = struct {
         for (n.children) |c| try c.findInit(name, found);
     }
 
+    pub fn findVar(n: *const Node, name: S, found: *?*const Node) !void {
+        if (n.is("VarDecl") and eq(n.name, name)) {
+            if (found.* != null) return error.DuplicateBinding;
+            found.* = n;
+        }
+        for (n.children, 0..) |_, i| try (&n.children[i]).findVar(name, found);
+    }
+
     pub fn emitNumbers(n: Node, out: *std.Io.Writer, name: S) !void {
         try out.print("def {s} : List Nat := [", .{name});
         for (n.children, 0..) |v, i| try out.print("{s}{d}", .{ if (i == 0) @as(S, "") else ", ", try v.int() });
         try out.writeAll("]\n");
     }
+};
 
-    pub fn distances(n: Node, accumulator: S, name: S, out: *std.Io.Writer, count: *usize) !void {
-        if (n.is("CompoundAssignOperator") and eq(n.op, "+=")) {
-            if (n.children.len != 2) return error.Arity;
-            const v = try n.children[1].strip();
-            if (eq((try n.children[0].strip()).name, accumulator) and v.is("CallExpr")) {
-                if (v.children.len < 3 or !eq((try v.children[0].strip()).name, name) or
-                    !eq((try v.children[1].strip()).name, accumulator)) return error.InvalidReduction;
-                try out.print("{s}{d}", .{ if (count.* == 0) @as(S, "") else ", ", try v.children[2].int() });
-                count.* += 1;
-            }
-        }
-        for (n.children) |c| try c.distances(accumulator, name, out, count);
+pub const Accounting = struct {
+    consumed: std.AutoHashMapUnmanaged(usize, void) = .empty,
+
+    pub fn mark(self: *Accounting, allocator: Allocator, n: *const Node) !void {
+        _ = try self.consumed.getOrPut(allocator, @intFromPtr(n));
+    }
+
+    pub fn has(self: *const Accounting, n: *const Node) bool {
+        return self.consumed.get(@intFromPtr(n)) != null;
+    }
+
+    pub fn markTree(self: *Accounting, allocator: Allocator, n: *const Node) !void {
+        try self.mark(allocator, n);
+        for (n.children, 0..) |_, i| try self.markTree(allocator, &n.children[i]);
     }
 };
+
+pub const Failure = struct { kind: S = "", line: usize = 0 };
+
+fn findFresh(failure: ?*Failure, n: *const Node) error{UnverifiedNode} {
+    if (failure) |f| {
+        f.kind = n.kind;
+        f.line = n.line;
+    }
+    return error.UnverifiedNode;
+}
+
+fn verifyNode(acc: *const Accounting, failure: ?*Failure, n: *const Node) anyerror!void {
+    if (container(n.kind)) {
+        for (n.children, 0..) |_, i| try verifyNode(acc, failure, &n.children[i]);
+        return;
+    }
+    if (ignored(n.kind)) return;
+    if (acc.has(n)) {
+        if (control(n.kind)) for (n.children, 0..) |_, i| try verifyNode(acc, failure, &n.children[i]);
+        return;
+    }
+    if (transparent(n.kind)) {
+        for (n.children, 0..) |_, i| try verifyNode(acc, failure, &n.children[i]);
+        return;
+    }
+    return findFresh(failure, n);
+}
+
+pub fn verifyAccounted(acc: *const Accounting, failure: ?*Failure, root: *const Node) !void {
+    if (root.is("FunctionDecl") or root.is("CXXMethodDecl") or root.is("VarDecl")) {
+        for (root.children, 0..) |_, i| try verifyNode(acc, failure, &root.children[i]);
+        return;
+    }
+    try verifyNode(acc, failure, root);
+}
 
 pub fn parse(a: Allocator, row: S, source: S) !Node {
     const n = try std.json.parseFromSliceLeaky(Node, a, row, .{});
@@ -199,8 +266,6 @@ pub const Rule = struct {
     args: S,
     count: usize = 1,
     binary_only: bool = false,
-    requires_ref: ?S = null,
-    excludes_ref: ?S = null,
     case_label: ?S = null,
     if_cond: ?S = null,
     if_else: bool = false,
@@ -220,13 +285,27 @@ fn caseMatches(n: Node, label: S) bool {
 pub const Context = struct {
     allocator: Allocator,
     source: S,
-    /// Null enables trusted legacy projection. An empty table denies all leaves.
-    leaves: ?[]const [2]S = null,
+    leaves: []const [2]S = &.{},
     spellings: []const [2]S = &.{},
     casts: []const [2]S = &.{},
     calls: []const Call = &.{},
     alg_type: S = "Arithmetic α",
     record: ?*const fn (usize, usize, S) void = null,
+    accounting: ?*Accounting = null,
+    failure: ?*Failure = null,
+    verify: bool = true,
+
+    pub fn unverified(ctx: Context, n: Node) error{UnverifiedNode} {
+        if (ctx.failure) |f| {
+            f.kind = n.kind;
+            f.line = n.line;
+        }
+        return error.UnverifiedNode;
+    }
+
+    pub fn mark(ctx: Context, n: *const Node) !void {
+        if (ctx.accounting) |acc| try acc.mark(ctx.allocator, n);
+    }
 
     fn compact(ctx: Context, n: Node) !S {
         const raw = try n.text(ctx.source);
@@ -238,31 +317,34 @@ pub const Context = struct {
     }
 
     fn apply(ctx: Context, field: S, v: S) !S {
-        if (field.len == 0) return v;
         return std.fmt.allocPrint(ctx.allocator, "(op.{s} {s})", .{ field, v });
     }
 
-    fn leaf(ctx: Context, n: Node, fallback: S) !S {
-        const allowed = ctx.leaves orelse return fallback;
-        const raw = try ctx.compact(n);
-        if (n.is("DeclRefExpr") and !eq(raw, fallback)) return error.UnknownLeaf;
-        if (n.is("ArraySubscriptExpr") and (!std.mem.startsWith(u8, raw, fallback) or raw.len <= fallback.len or raw[fallback.len] != '[')) return error.UnknownLeaf;
+    fn leaf(ctx: Context, n: Node, base: S) !S {
+        const spanned = n.stop > n.start and n.stop <= ctx.source.len;
+        if (n.is("ArraySubscriptExpr") and !spanned) return ctx.unverified(n);
+        const raw = if (spanned) try ctx.compact(n) else base;
+        if (n.is("DeclRefExpr") and !eq(raw, n.name)) return ctx.unverified(n);
+        if (n.is("ArraySubscriptExpr") and (!std.mem.startsWith(u8, raw, base) or raw.len <= base.len or raw[base.len] != '[')) return ctx.unverified(n);
         var found: ?S = null;
-        for (allowed) |entry| {
+        for (ctx.leaves) |entry| {
             if (!eq(entry[0], raw)) continue;
             if (found != null) return error.DuplicateLeaf;
             found = entry[1];
         }
-        return found orelse error.UnknownLeaf;
+        return found orelse ctx.unverified(n);
     }
 
     pub fn expr(ctx: Context, node: Node) anyerror!S {
         const n = try node.strip();
-        if (n.is("DeclRefExpr") and n.name.len != 0) return ctx.leaf(n, n.name);
+        if (n.is("DeclRefExpr")) {
+            if (n.name.len == 0) return ctx.unverified(n);
+            return ctx.leaf(n, n.name);
+        }
         if (n.is("ArraySubscriptExpr")) {
             if (n.children.len != 2) return error.Arity;
             const base = try n.children[0].strip();
-            if (!base.is("DeclRefExpr") or base.name.len == 0) return error.InvalidBase;
+            if (!base.is("DeclRefExpr") or base.name.len == 0) return ctx.unverified(n);
             return ctx.leaf(n, base.name);
         }
         if (n.is("MemberExpr") or n.is("MetalAsTypeCastExpr") or n.is("FloatingLiteral") or n.is("IntegerLiteral") or n.is("CXXBoolLiteralExpr")) {
@@ -270,16 +352,21 @@ pub const Context = struct {
                 const raw = if (n.stop > n.start) try ctx.compact(n) else n.value;
                 for (ctx.spellings) |p| if (eq(raw, p[0])) return p[1];
             }
+            return ctx.unverified(n);
         }
-        if (n.is("CStyleCastExpr") or n.is("CXXStaticCastExpr") or n.is("CXXFunctionalCastExpr") or n.is("CXXUnresolvedConstructExpr")) {
-            for (ctx.casts) |p| if (eq(n.ty, p[0])) return ctx.apply(p[1], try ctx.expr(try n.only()));
-            return error.UnsupportedCast;
+        if (n.is("ImplicitCastExpr") or n.is("CStyleCastExpr") or n.is("CXXStaticCastExpr") or n.is("CXXFunctionalCastExpr") or n.is("CXXUnresolvedConstructExpr")) {
+            for (ctx.casts) |p| {
+                if (!eq(n.ty, p[0])) continue;
+                if (p[1].len == 0) return ctx.unverified(n);
+                return ctx.apply(p[1], try ctx.expr(try n.only()));
+            }
+            return ctx.unverified(n);
         }
         if (n.is("UnaryOperator")) {
             if (eq(n.op, "-")) return ctx.apply("neg", try ctx.expr(try n.only()));
             if (eq(n.op, "!")) return ctx.apply("not", try ctx.expr(try n.only()));
             if (eq(n.op, "~")) return ctx.apply("bitNot", try ctx.expr(try n.only()));
-            return error.UnsupportedOperator;
+            return ctx.unverified(n);
         }
         if (n.is("ConditionalOperator")) {
             if (n.children.len != 3) return error.Arity;
@@ -290,6 +377,7 @@ pub const Context = struct {
         if (n.is("CallExpr")) {
             if (n.children.len < 2) return error.Arity;
             const callee_node = try n.children[0].strip();
+            if (!callee_node.is("DeclRefExpr")) return ctx.unverified(n.children[0]);
             const callee = callee_node.name;
             const spelling = if (n.children[0].stop > n.children[0].start) try ctx.compact(n.children[0]) else callee;
             const is_namespaced = std.mem.indexOf(u8, spelling, "::") != null;
@@ -305,7 +393,7 @@ pub const Context = struct {
                         return error.QualifiedCalleeMismatch;
                     }
                 }
-                if (p.field.len == 0) return try ctx.expr(n.children[1]);
+                if (p.field.len == 0) return ctx.unverified(n);
                 var buf: std.ArrayList(u8) = .empty;
                 try buf.appendSlice(ctx.allocator, "(op.");
                 try buf.appendSlice(ctx.allocator, p.field);
@@ -316,77 +404,86 @@ pub const Context = struct {
                 try buf.append(ctx.allocator, ')');
                 return buf.items;
             }
-            return error.UnsupportedCall;
+            return ctx.unverified(n);
         }
         if (n.is("BinaryOperator") or n.is("CXXOperatorCallExpr")) {
             const offset: usize = @intFromBool(n.is("CXXOperatorCallExpr"));
             if (n.children.len != offset + 2) return error.Arity;
             const symbol = if (offset == 1) (try n.children[0].strip()).name else n.op;
-            const field = try typedBinaryOperator(symbol, n.ty, n.children[offset].ty, n.children[offset + 1].ty);
+            const field = typedBinaryOperator(symbol, n.ty, n.children[offset].ty, n.children[offset + 1].ty) catch return ctx.unverified(n);
             return std.fmt.allocPrint(ctx.allocator, "(op.{s} {s} {s})", .{
                 field, try ctx.expr(n.children[offset]), try ctx.expr(n.children[offset + 1]),
             });
         }
-        return error.UnsupportedNode;
+        return ctx.unverified(n);
     }
 
     const Result = struct { seen: usize = 0, term: ?S = null };
-    fn visit(ctx: Context, n: Node, r: Rule, result: *Result) !void {
+    fn visit(ctx: Context, n: *const Node, r: Rule, result: *Result) !void {
         if (r.case_label) |label| {
-            if (n.is("CaseStmt") and n.children.len >= 2 and caseMatches(n.children[0], label)) {
-                var inner_rule = r;
-                inner_rule.case_label = null;
-                for (n.children[1..]) |c| try ctx.visit(c, inner_rule, result);
+            if (n.is("SwitchStmt")) {
+                try ctx.mark(n);
+                for (n.children, 0..) |_, i| try ctx.visit(&n.children[i], r, result);
                 return;
             }
-            for (n.children) |c| try ctx.visit(c, r, result);
+            if (n.is("CaseStmt") and n.children.len >= 2 and caseMatches(n.children[0], label)) {
+                try ctx.mark(n);
+                try ctx.mark(&n.children[0]);
+                var inner_rule = r;
+                inner_rule.case_label = null;
+                for (n.children[1..], 1..) |_, i| try ctx.visit(&n.children[i], inner_rule, result);
+                return;
+            }
+            for (n.children, 0..) |_, i| try ctx.visit(&n.children[i], r, result);
             return;
         }
         if (r.if_cond) |cond| {
             if (n.is("IfStmt") and n.children.len >= 2 and eq(try ctx.compact(n.children[0]), cond)) {
                 if (!n.is_constexpr) {
-                    const p = r.path orelse return error.RuntimeIfRequiresPath;
-                    if (p.len == 0) return error.RuntimeIfRequiresPath;
+                    const p = r.path orelse return ctx.unverified(n.*);
+                    if (p.len == 0) return ctx.unverified(n.*);
                 }
+                try ctx.mark(n);
+                try ctx.mark(&n.children[0]);
                 var inner_rule = r;
                 inner_rule.if_cond = null;
                 inner_rule.if_else = false;
                 if (r.if_else) {
-                    if (n.children.len >= 3) try ctx.visit(n.children[2], inner_rule, result);
+                    if (n.children.len >= 3) try ctx.visit(&n.children[2], inner_rule, result);
                 } else {
-                    try ctx.visit(n.children[1], inner_rule, result);
+                    try ctx.visit(&n.children[1], inner_rule, result);
                 }
                 return;
             }
-            for (n.children) |c| try ctx.visit(c, r, result);
+            for (n.children, 0..) |_, i| try ctx.visit(&n.children[i], r, result);
             return;
         }
-        for (n.children) |c| try ctx.visit(c, r, result);
-        const rhs = if (eq(r.op, "return")) blk: {
+        for (n.children, 0..) |_, i| try ctx.visit(&n.children[i], r, result);
+        const rhs: *const Node = if (eq(r.op, "return")) blk: {
             if (!n.is("ReturnStmt")) return;
-            break :blk try n.only();
+            if (n.children.len != 1) return error.Arity;
+            break :blk &n.children[0];
         } else if (eq(r.op, "init")) blk: {
             if (!n.is("VarDecl") or !eq(n.name, r.lhs)) return;
             if (n.children.len == 0) return error.Arity;
-            break :blk n.children[n.children.len - 1];
+            break :blk &n.children[n.children.len - 1];
         } else blk: {
             if (!eq(n.op, r.op)) return;
             if (n.children.len != 2) return error.Arity;
             if (!eq(try ctx.compact(n.children[0]), r.lhs)) return;
-            break :blk n.children[1];
+            break :blk &n.children[1];
         };
         const inner = try rhs.strip();
         if (r.binary_only and !inner.is("BinaryOperator")) return;
-        if (r.requires_ref) |ref| if (!rhs.refers(ref)) return;
-        if (r.excludes_ref) |ref| if (rhs.refers(ref)) return;
-        var term = try ctx.expr(rhs);
-        const compound_field: ?S = if (eq(r.op, "+=")) "add" else if (eq(r.op, "-=")) "sub" else if (eq(r.op, "*=")) "mul" else if (eq(r.op, "/=")) try typedBinaryOperator("/=", n.ty, n.children[0].ty, n.children[1].ty) else null;
+        var term = try ctx.expr(rhs.*);
+        const compound_field: ?S = if (compoundBase(r.op)) |base| try typedBinaryOperator(base, n.ty, n.children[0].ty, n.children[1].ty) else null;
         if (compound_field) |field| {
             term = try std.fmt.allocPrint(ctx.allocator, "(op.{s} {s} {s})", .{ field, try ctx.expr(n.children[0]), term });
         }
         if (result.term) |old| if (!eq(old, term)) return error.InconsistentSites;
-        const site = if (compound_field != null) n else inner;
+        const site = if (compound_field != null) n else &inner;
         _ = try site.text(ctx.source);
+        try ctx.mark(n);
         if (ctx.record) |record| {
             const site_name = if (r.path) |p| try std.fmt.allocPrint(ctx.allocator, "{s}[path={s}]", .{ r.name, p }) else r.name;
             record(site.start, site.stop, site_name);
@@ -396,16 +493,43 @@ pub const Context = struct {
     }
 
     pub fn terms(ctx: Context, out: *std.Io.Writer, root: Node, rules: []const Rule) !void {
+        var local: Accounting = .{};
+        var c = ctx;
+        if (c.accounting == null) c.accounting = &local;
         for (rules) |r| {
             if (r.op.len == 0 or r.count == 0) return error.InvalidRule;
             var result: Result = .{};
-            try ctx.visit(root, r, &result);
+            var check_ctx = c;
+            check_ctx.record = null;
+            try check_ctx.visit(&root, r, &result);
             if (result.seen != r.count) return error.SiteCount;
+        }
+        if (c.verify) try verifyAccounted(c.accounting.?, ctx.failure, &root);
+        for (rules) |r| {
+            var result: Result = .{};
+            try c.visit(&root, r, &result);
             if (r.path) |p| {
                 try out.print("def {s}_{s} (op : {s}) ({s} : α) := {s}\n", .{ r.name, p, ctx.alg_type, r.args, result.term.? });
             } else {
                 try out.print("def {s} (op : {s}) ({s} : α) := {s}\n", .{ r.name, ctx.alg_type, r.args, result.term.? });
             }
         }
+    }
+
+    pub fn distances(ctx: Context, n: *const Node, accumulator: S, name: S, out: *std.Io.Writer, count: *usize) !void {
+        if (control(n.kind)) return ctx.unverified(n.*);
+        if (n.is("CompoundAssignOperator") and eq(n.op, "+=")) {
+            if (n.children.len != 2) return error.Arity;
+            const v = try n.children[1].strip();
+            if (eq((try n.children[0].strip()).name, accumulator) and v.is("CallExpr")) {
+                if (v.children.len != 3 or !eq((try v.children[0].strip()).name, name) or
+                    !eq((try v.children[1].strip()).name, accumulator)) return error.InvalidReduction;
+                try out.print("{s}{d}", .{ if (count.* == 0) @as(S, "") else ", ", try v.children[2].int() });
+                count.* += 1;
+                if (ctx.accounting) |acc| try acc.markTree(ctx.allocator, n);
+                return;
+            }
+        }
+        for (n.children, 0..) |_, i| try ctx.distances(&n.children[i], accumulator, name, out, count);
     }
 };

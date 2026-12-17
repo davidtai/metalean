@@ -15,7 +15,8 @@ consumer-supplied JSON specification.
 - `dump.sh`: runs `xcrun -sdk macosx metal -fsyntax-only -Xclang -ast-dump=json`
   and applies `normalize.jq`, `select.jq` (`--select`, `--templates-only`),
   `kernels.jq` (`--kernels`), a custom `--filter`, or `inventory.jq`
-  (`--inventory`), with optional `-I` include directories, `--prelude` header
+  (`--inventory`), with optional `-I` include directories, `--include-prefix`
+  local header path prefixes for `--kernels` discovery, `--prelude` header
   prepending, `--instantiate` concrete template instantiations, `--std`,
   `--prefix`, `--file`, and `--base`.
 - `normalize.jq`, `select.jq`, `inventory.jq`, `kernels.jq`: generic Clang-JSON

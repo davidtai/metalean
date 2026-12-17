@@ -7,8 +7,9 @@ def node:
   (($re.offset // 0) + ($re.tokLen // 0)) as $raw_stop |
   {
     kind:(.kind//""), op:(.opcode//""), name:(.referencedDecl.name//.name//""),
-    ty:(.type.qualType//""), value:(.value//""|tostring),
+    ty:(.type.qualType//""), value:(.value//""|tostring), cast:(.castKind//""),
     is_constexpr:(.isConstexpr//false),
+    line:(.loc.line // .range.begin.expansionLoc.line // .range.begin.line // 0),
     start:(if $raw_start >= $b then ($raw_start - $b) else 0 end),
     stop:(if $raw_stop >= $b then ($raw_stop - $b) else 0 end),
     children:[.inner[]?|node]
