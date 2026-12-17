@@ -266,7 +266,6 @@ pub const Rule = struct {
     name: S,
     args: S,
     count: usize = 1,
-    binary_only: bool = false,
     case_label: ?S = null,
     if_cond: ?S = null,
     if_else: bool = false,
@@ -344,7 +343,11 @@ pub const Context = struct {
         }
         if (n.is("ArraySubscriptExpr")) {
             if (n.children.len != 2) return error.Arity;
-            const base = try n.children[0].strip();
+            const raw_base = try n.children[0].strip();
+            const base = if (raw_base.is("ImplicitCastExpr") and (eq(raw_base.cast, "LValueToRValue") or eq(raw_base.cast, "ArrayToPointerDecay")))
+                try (try raw_base.only()).strip()
+            else
+                raw_base;
             if (!base.is("DeclRefExpr") or base.name.len == 0) return ctx.unverified(n);
             return ctx.leaf(n, base.name);
         }
@@ -377,7 +380,11 @@ pub const Context = struct {
         }
         if (n.is("CallExpr")) {
             if (n.children.len < 2) return error.Arity;
-            const callee_node = try n.children[0].strip();
+            const raw_callee = try n.children[0].strip();
+            const callee_node = if (raw_callee.is("ImplicitCastExpr") and eq(raw_callee.cast, "FunctionToPointerDecay"))
+                try (try raw_callee.only()).strip()
+            else
+                raw_callee;
             if (!callee_node.is("DeclRefExpr")) return ctx.unverified(n.children[0]);
             const callee = callee_node.name;
             const spelling = if (n.children[0].stop > n.children[0].start) try ctx.compact(n.children[0]) else callee;
@@ -456,6 +463,8 @@ pub const Context = struct {
                     if (p.len == 0) return ctx.unverified(n.*);
                 }
                 try ctx.mark(n);
+                // The condition is part of the unit and must lower/verify.
+                _ = try ctx.expr(n.children[0]);
                 try ctx.mark(&n.children[0]);
                 var inner_rule = r;
                 inner_rule.if_cond = null;
@@ -486,7 +495,6 @@ pub const Context = struct {
             break :blk &n.children[1];
         };
         const inner = try rhs.strip();
-        if (r.binary_only and !inner.is("BinaryOperator")) return;
         var term = try ctx.expr(rhs.*);
         const compound_field: ?S = if (compoundBase(r.op)) |base| try typedBinaryOperator(base, n.ty, n.children[0].ty, n.children[1].ty) else null;
         if (compound_field) |field| {
@@ -504,7 +512,7 @@ pub const Context = struct {
         result.seen += 1;
     }
 
-    pub fn terms(ctx: Context, out: *std.Io.Writer, root: Node, rules: []const Rule) !void {
+    pub fn terms(ctx: Context, out: *std.Io.Writer, root: *const Node, rules: []const Rule) !void {
         var local: Accounting = .{};
         var c = ctx;
         if (c.accounting == null) c.accounting = &local;
@@ -513,13 +521,13 @@ pub const Context = struct {
             var result: Result = .{};
             var check_ctx = c;
             check_ctx.record = null;
-            try check_ctx.visit(&root, r, &result);
+            try check_ctx.visit(root, r, &result);
             if (result.seen != r.count) return error.SiteCount;
         }
-        if (c.verify) try verifyAccounted(c.accounting.?, ctx.failure, &root);
+        if (c.verify) try verifyAccounted(c.accounting.?, ctx.failure, root);
         for (rules) |r| {
             var result: Result = .{};
-            try c.visit(&root, r, &result);
+            try c.visit(root, r, &result);
             if (r.path) |p| {
                 try out.print("def {s}_{s} (op : {s}) ({s} : α) := {s}\n", .{ r.name, p, ctx.alg_type, r.args, result.term.? });
             } else {

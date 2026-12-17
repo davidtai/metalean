@@ -95,7 +95,7 @@ fn lowerCore(ctx: metalean.Context, acc: *metalean.Accounting, out: *std.Io.Writ
         try list.emitNumbers(out, name);
         try acc.markTree(mem, n);
     }
-    if (decl.rules.len != 0) try ctx.terms(out, n.*, decl.rules);
+    if (decl.rules.len != 0) try ctx.terms(out, n, decl.rules);
     if (decl.distances) |d| {
         try out.print("def {s} : List Nat := [", .{d.name});
         var count: usize = 0;

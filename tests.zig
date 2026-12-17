@@ -163,7 +163,7 @@ test "typed calls, casts, rules and fail-closed accounting" {
     } };
     var out = std.Io.Writer.Allocating.init(alloc);
     recorded = 0;
-    try ctx.terms(&out.writer, root, &.{ m.rule("v[i]", "=", "weighted", "w a"), m.rule("v[i]", "+=", "sum", "v b"), m.rule("t", "init", "copy", "b") });
+    try ctx.terms(&out.writer, &root, &.{ m.rule("v[i]", "=", "weighted", "w a"), m.rule("v[i]", "+=", "sum", "v b"), m.rule("t", "init", "copy", "b") });
     try expect(
         \\def weighted (op : Arithmetic α) (w a : α) := (op.mul w (op.T a))
         \\def sum (op : Arithmetic α) (v b : α) := (op.add v b)
@@ -175,15 +175,16 @@ test "typed calls, casts, rules and fail-closed accounting" {
     var c2 = ctx;
     c2.failure = &f;
     const with_unmatched: N = .{ .kind = "CompoundStmt", .children = &.{ weighted, unmatched, sum_stmt, .{ .kind = "VarDecl", .name = "t", .start = 30, .stop = 33, .children = &.{b_in_t} } } };
-    try rejects(error.UnverifiedNode, c2.terms(&out.writer, with_unmatched, &.{ m.rule("v[i]", "=", "weighted", "w a"), m.rule("v[i]", "+=", "sum", "v b"), m.rule("t", "init", "copy", "b") }));
+    try rejects(error.UnverifiedNode, c2.terms(&out.writer, &with_unmatched, &.{ m.rule("v[i]", "=", "weighted", "w a"), m.rule("v[i]", "+=", "sum", "v b"), m.rule("t", "init", "copy", "b") }));
     try expect("BinaryOperator", f.kind);
     // All sites of one rule must agree.
     const mixed: N = .{ .kind = "CompoundStmt", .children = &.{ weighted, .{ .kind = "BinaryOperator", .op = "=", .start = 17, .stop = 23, .children = &.{ lhs, val_a } } } };
-    try rejects(error.InconsistentSites, ctx.terms(&out.writer, mixed, &.{m.rule("v[i]", "=", "weighted", "w a")}));
-    try rejects(error.SiteCount, ctx.terms(&out.writer, root, &.{ .{ .lhs = "v[i]", .op = "=", .name = "weighted", .args = "w a", .count = 2 } }));
-    try rejects(error.InvalidRule, ctx.terms(&out.writer, root, &.{ .{ .lhs = "v[i]", .op = "=", .name = "x", .args = "w a", .count = 0 } }));
-    try rejects(error.Arity, ctx.terms(&out.writer, bin("=", &.{a}), &.{ m.rule("v[i]", "=", "weighted", "w a") }));
-    try rejects(error.Arity, ctx.terms(&out.writer, .{ .kind = "ReturnStmt" }, &.{ .{ .op = "return", .name = "r", .args = "a" } }));
+    try rejects(error.InconsistentSites, ctx.terms(&out.writer, &mixed, &.{m.rule("v[i]", "=", "weighted", "w a")}));
+    try rejects(error.SiteCount, ctx.terms(&out.writer, &root, &.{ .{ .lhs = "v[i]", .op = "=", .name = "weighted", .args = "w a", .count = 2 } }));
+    try rejects(error.InvalidRule, ctx.terms(&out.writer, &root, &.{ .{ .lhs = "v[i]", .op = "=", .name = "x", .args = "w a", .count = 0 } }));
+    const bad_arity: N = bin("=", &.{a});
+    try rejects(error.Arity, ctx.terms(&out.writer, &bad_arity, &.{ m.rule("v[i]", "=", "weighted", "w a") }));
+    try rejects(error.Arity, ctx.terms(&out.writer, &.{ .kind = "ReturnStmt" }, &.{ .{ .op = "return", .name = "r", .args = "a" } }));
 }
 
 test "strict leaves distinguish indices, names, and empty tables" {
@@ -270,8 +271,8 @@ test "multi-arg qualified calls, unary/ternary/cmp, C casts, literals, and retur
     const r_def: m.Rule = .{ .op = "return", .name = "defaultRet", .args = "a", .case_label = "default" };
     const r_plain: m.Rule = .{ .op = "return", .name = "directRet", .args = "a" };
     var out = std.Io.Writer.Allocating.init(alloc);
-    try ctx.terms(&out.writer, sw, &.{ r0, r1, r_def });
-    try ctx.terms(&out.writer, ret1, &.{r_plain});
+    try ctx.terms(&out.writer, &sw, &.{ r0, r1, r_def });
+    try ctx.terms(&out.writer, &ret1, &.{r_plain});
     try expect(
         \\def caseZero (op : OpAlg α) (a : α) := (op.preciseRsqrt a)
         \\def caseOne (op : OpAlg α) (a : α) := (op.neg a)
@@ -280,27 +281,27 @@ test "multi-arg qualified calls, unary/ternary/cmp, C casts, literals, and retur
         \\
     , out.written());
     r0.case_label = "9";
-    try rejects(error.SiteCount, ctx.terms(&out.writer, sw, &.{r0}));
+    try rejects(error.SiteCount, ctx.terms(&out.writer, &sw, &.{r0}));
     // An unhandled switch arm or an unlowered discriminant stays unverified.
     r0.case_label = "0";
-    try rejects(error.UnverifiedNode, ctx.terms(&out.writer, sw, &.{ r0, r1 }));
+    try rejects(error.UnverifiedNode, ctx.terms(&out.writer, &sw, &.{ r0, r1 }));
     var f: m.Failure = .{};
     var c3 = ctx;
     c3.failure = &f;
     c3.leaves = &.{.{ "b", "b" }};
-    try rejects(error.UnverifiedNode, c3.terms(&out.writer, sw, &.{r0}));
+    try rejects(error.UnverifiedNode, c3.terms(&out.writer, &sw, &.{r0}));
     try expect("DeclRefExpr", f.kind);
-    try rejects(error.Arity, ctx.terms(&out.writer, .{ .kind = "SwitchStmt", .children = &.{a} }, &.{r0}));
+    try rejects(error.Arity, ctx.terms(&out.writer, &.{ .kind = "SwitchStmt", .children = &.{a} }, &.{r0}));
     // An unhandled case arm fails closed even when another label is requested.
     const sw_missing: N = .{ .kind = "SwitchStmt", .children = &.{
         a,
         .{ .kind = "CaseStmt", .children = &.{ .{ .kind = "ConstantExpr", .value = "0" }, ret0 } },
         .{ .kind = "CaseStmt", .children = &.{ .{ .kind = "ConstantExpr", .value = "1" }, ret1 } },
     } };
-    try rejects(error.UnverifiedNode, ctx.terms(&out.writer, sw_missing, &.{r0}));
+    try rejects(error.UnverifiedNode, ctx.terms(&out.writer, &sw_missing, &.{r0}));
     const r_other: m.Rule = .{ .op = "return", .name = "caseOther", .args = "a", .case_label = "1" };
     var sm_out = std.Io.Writer.Allocating.init(alloc);
-    try ctx.terms(&sm_out.writer, sw_missing, &.{ r0, r_other });
+    try ctx.terms(&sm_out.writer, &sw_missing, &.{ r0, r_other });
     try expect(
         \\def caseZero (op : OpAlg α) (a : α) := (op.preciseRsqrt a)
         \\def caseOther (op : OpAlg α) (a : α) := (op.neg a)
@@ -325,13 +326,13 @@ test "typed shift/mod/div, bitwise ops, template unwrapping, compound ops, guard
     defer arena.deinit();
     const alloc = arena.allocator();
     const src = "bits==4 bits==2 a b";
-    const leaves = [_][2]S{ .{ "a", "a" }, .{ "b", "b" } };
+    const leaves = [_][2]S{ .{ "a", "a" }, .{ "b", "b" }, .{ "bits", "bits" } };
     const ctx: m.Context = .{
         .allocator = alloc,
         .source = src,
         .leaves = &leaves,
         .alg_type = "BitAlg α",
-        .spellings = &.{.{ "1", "op.one" }},
+        .spellings = &.{ .{ "1", "op.one" }, .{ "2", "op.two" }, .{ "4", "op.four" } },
         .record = record,
     };
     const subst: N = .{ .kind = "SubstNonTypeTemplateParmExpr", .children = &.{.{ .kind = "ConstantExpr", .children = &.{one} }} };
@@ -366,8 +367,11 @@ test "typed shift/mod/div, bitwise ops, template unwrapping, compound ops, guard
     try rejects(error.UnverifiedNode, ctx.expr(.{ .kind = "BinaryOperator", .op = "/", .ty = "float", .children = &.{ fa, sb } }));
     try rejects(error.UnverifiedNode, ctx.expr(bin("/", &.{ a, b })));
 
-    const cond4: N = .{ .kind = "BinaryOperator", .op = "==", .start = 0, .stop = 7 };
-    const cond2: N = .{ .kind = "BinaryOperator", .op = "==", .start = 8, .stop = 15 };
+    const bits_ref: N = .{ .kind = "DeclRefExpr", .name = "bits", .ty = "int" };
+    const four_lit: N = .{ .kind = "IntegerLiteral", .value = "4", .ty = "int" };
+    const two_lit: N = .{ .kind = "IntegerLiteral", .value = "2", .ty = "int" };
+    const cond4: N = .{ .kind = "BinaryOperator", .op = "==", .ty = "bool", .start = 0, .stop = 7, .children = &.{ bits_ref, four_lit } };
+    const cond2: N = .{ .kind = "BinaryOperator", .op = "==", .ty = "bool", .start = 8, .stop = 15, .children = &.{ bits_ref, two_lit } };
     const sub_assign: N = .{ .kind = "CompoundAssignOperator", .op = "-=", .ty = "float", .start = 16, .stop = 19, .children = &.{ fa, fb } };
     const div_assign: N = .{ .kind = "CompoundAssignOperator", .op = "/=", .ty = "uint", .start = 16, .stop = 19, .children = &.{ ua, ub } };
     const else_assign: N = .{ .kind = "BinaryOperator", .op = "=", .ty = "float", .start = 16, .stop = 19, .children = &.{ fa, fb } };
@@ -379,7 +383,7 @@ test "typed shift/mod/div, bitwise ops, template unwrapping, compound ops, guard
     var f: m.Failure = .{};
     var c2 = ctx;
     c2.failure = &f;
-    try rejects(error.UnverifiedNode, c2.terms(&out.writer, constexpr_branch, &.{
+    try rejects(error.UnverifiedNode, c2.terms(&out.writer, &constexpr_branch, &.{
         .{ .lhs = "a", .op = "/=", .name = "q2Step", .args = "a b", .if_cond = "bits==2" },
     }));
     try expect("IfStmt", f.kind);
@@ -392,7 +396,7 @@ test "typed shift/mod/div, bitwise ops, template unwrapping, compound ops, guard
         .{ .lhs = "a", .op = "/=", .name = "q2Step", .args = "a b", .if_cond = "bits==2", .path = "bits2" },
         .{ .lhs = "a", .op = "=", .name = "fallbackStep", .args = "b", .if_cond = "bits==2", .if_else = true, .path = "other" },
     };
-    try ctx.terms(&out.writer, constexpr_branch, &rules);
+    try ctx.terms(&out.writer, &constexpr_branch, &rules);
     try expect(
         \\def q4Step (op : BitAlg α) (a b : α) := (op.sub a b)
         \\def q2Step_bits2 (op : BitAlg α) (a b : α) := (op.div_u a b)
@@ -402,10 +406,10 @@ test "typed shift/mod/div, bitwise ops, template unwrapping, compound ops, guard
     try std.testing.expectEqual(@as(usize, 7), recorded);
 
     const missing_else: m.Rule = .{ .lhs = "a", .op = "=", .name = "noElse", .args = "b", .if_cond = "bits==9", .if_else = true };
-    try rejects(error.SiteCount, ctx.terms(&out.writer, constexpr_branch, &.{missing_else}));
+    try rejects(error.SiteCount, ctx.terms(&out.writer, &constexpr_branch, &.{missing_else}));
     const no_else_if: N = .{ .kind = "IfStmt", .is_constexpr = true, .children = &.{ cond4, sub_assign } };
     const missing_else2: m.Rule = .{ .lhs = "a", .op = "=", .name = "noElse", .args = "b", .if_cond = "bits==4", .if_else = true };
-    try rejects(error.SiteCount, ctx.terms(&out.writer, no_else_if, &.{missing_else2}));
+    try rejects(error.SiteCount, ctx.terms(&out.writer, &no_else_if, &.{missing_else2}));
 
     // X16: every compound assignment emits (op.<typed base> lhs rhs), never rhs alone.
     const compound_src = "abcdefghijkl";
@@ -434,7 +438,7 @@ test "typed shift/mod/div, bitwise ops, template unwrapping, compound ops, guard
     for (cases) |case| {
         const node: N = .{ .kind = "CompoundStmt", .children = &.{case.n} };
         out.clearRetainingCapacity();
-        try c.terms(&out.writer, node, &.{.{ .lhs = case.n.children[0].name, .op = case.op, .name = "t", .args = "a b" }});
+        try c.terms(&out.writer, &node, &.{.{ .lhs = case.n.children[0].name, .op = case.op, .name = "t", .args = "a b" }});
         const prefix = try std.fmt.allocPrint(alloc, "def t (op : Arithmetic α) (a b : α) := {s}\n", .{case.want});
         try expect(prefix, out.written());
     }
@@ -450,9 +454,9 @@ test "typed shift/mod/div, bitwise ops, template unwrapping, compound ops, guard
     const gy: N = .{ .kind = "DeclRefExpr", .name = "b", .ty = "float", .start = 1, .stop = 2 };
     const gsub: N = .{ .kind = "CompoundAssignOperator", .op = "-=", .ty = "float", .start = 2, .stop = 4, .children = &.{ gx, gy } };
     const in_loop: N = .{ .kind = "ForStmt", .children = &.{gsub} };
-    try rejects(error.UnverifiedNode, g.terms(&out.writer, in_loop, &.{ .{ .lhs = "a", .op = "-=", .name = "loopStep", .args = "a b" } }));
+    try rejects(error.UnverifiedNode, g.terms(&out.writer, &in_loop, &.{ .{ .lhs = "a", .op = "-=", .name = "loopStep", .args = "a b" } }));
     const guarded_site: N = .{ .kind = "IfStmt", .children = &.{ gsub } };
-    try rejects(error.UnverifiedNode, g.terms(&out.writer, guarded_site, &.{ .{ .lhs = "a", .op = "-=", .name = "ifStep", .args = "a b" } }));
+    try rejects(error.UnverifiedNode, g.terms(&out.writer, &guarded_site, &.{ .{ .lhs = "a", .op = "-=", .name = "ifStep", .args = "a b" } }));
     // X12: ArraySubscriptExpr indices are never dropped; k[qi+j] and k[qi+j+1] are distinct.
     const arr_src = "k[qi+j]k[qi+j+1]";
     const arr_leaves = [_][2]S{ .{ "k[qi+j]", "k" }, .{ "k[qi+j+1]", "k1" } };
@@ -461,4 +465,56 @@ test "typed shift/mod/div, bitwise ops, template unwrapping, compound ops, guard
     const arr1: N = .{ .kind = "ArraySubscriptExpr", .start = 7, .stop = 16, .children = &.{ ref("k"), ref("qi") } };
     try expect("k", try ac.expr(arr0));
     try expect("k1", try ac.expr(arr1));
+}
+
+test "real Metal Clang decay casts on call callee and array base fail closed on value casts" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Real Metal Clang spans: `metal::precise::rsqrt(x)+x_row[h]arr[h]` and `missing==1`.
+    const src = "metal::precise::rsqrt(x)+x_row[h]arr[h]missing==1";
+    const leaves = [_][2]S{ .{ "x", "x" }, .{ "x_row[h]", "row" }, .{ "arr[h]", "arr" }, .{ "h", "h" } };
+    const ctx: m.Context = .{
+        .allocator = alloc,
+        .source = src,
+        .leaves = &leaves,
+        .casts = &.{.{ "float", "toF32" }},
+        .calls = &.{.{ .name = "metal::precise::rsqrt", .arity = 1, .field = "preciseRsqrt", .qualified = true }},
+    };
+    const callee_decay: N = .{ .kind = "ImplicitCastExpr", .cast = "FunctionToPointerDecay", .ty = "float (*)(float)", .start = 0, .stop = 21, .children = &.{.{ .kind = "DeclRefExpr", .name = "rsqrt", .ty = "float (float)", .start = 0, .stop = 21 }} };
+    const arg_lvalue: N = .{ .kind = "ImplicitCastExpr", .cast = "LValueToRValue", .ty = "float", .start = 22, .stop = 23, .children = &.{.{ .kind = "DeclRefExpr", .name = "x", .start = 22, .stop = 23 }} };
+    const call: N = .{ .kind = "CallExpr", .ty = "float", .children = &.{ callee_decay, arg_lvalue } };
+    try expect("(op.preciseRsqrt (op.toF32 x))", try ctx.expr(call));
+    // The callee is matched as a whole including its qualifier span.
+    try rejects(error.UnverifiedNode, ctx.expr(.{ .kind = "CallExpr", .children = &.{ .{ .kind = "ImplicitCastExpr", .cast = "FloatingCast", .ty = "float", .children = &.{.{ .kind = "DeclRefExpr", .name = "rsqrt", .start = 0, .stop = 21 }} }, arg_lvalue } }));
+    // Arguments are never stripped: a value cast on an argument stays unverified.
+    const half_arg: N = .{ .kind = "ImplicitCastExpr", .cast = "FloatingCast", .ty = "half", .children = &.{arg_lvalue} };
+    try rejects(error.UnverifiedNode, ctx.expr(.{ .kind = "CallExpr", .children = &.{ callee_decay, half_arg } }));
+    // Real Clang wraps the callee and array base in pointer/lvalue decay casts.
+    const ptr_base: N = .{ .kind = "ImplicitCastExpr", .cast = "LValueToRValue", .ty = "const device float *", .start = 25, .stop = 30, .children = &.{.{ .kind = "DeclRefExpr", .name = "x_row", .ty = "const device float *", .start = 25, .stop = 30 }} };
+    const idx_lvalue: N = .{ .kind = "ImplicitCastExpr", .cast = "LValueToRValue", .ty = "uint", .start = 31, .stop = 32, .children = &.{.{ .kind = "DeclRefExpr", .name = "h", .ty = "uint", .start = 31, .stop = 32 }} };
+    const subscript_lvalue: N = .{ .kind = "ArraySubscriptExpr", .start = 25, .stop = 33, .ty = "const device float", .children = &.{ ptr_base, idx_lvalue } };
+    try expect("row", try ctx.expr(subscript_lvalue));
+    const ptr_wrap: N = .{ .kind = "ImplicitCastExpr", .cast = "LValueToRValue", .ty = "float", .children = &.{subscript_lvalue} };
+    const sum: N = .{ .kind = "BinaryOperator", .op = "+", .ty = "float", .children = &.{ call, ptr_wrap } };
+    try expect("(op.add (op.preciseRsqrt (op.toF32 x)) (op.toF32 row))", try ctx.expr(sum));
+    const arr_decay: N = .{ .kind = "ImplicitCastExpr", .cast = "ArrayToPointerDecay", .ty = "float *", .start = 33, .stop = 36, .children = &.{.{ .kind = "DeclRefExpr", .name = "arr", .ty = "float[4]", .start = 33, .stop = 36 }} };
+    const arr_idx: N = .{ .kind = "ImplicitCastExpr", .cast = "LValueToRValue", .ty = "uint", .start = 37, .stop = 38, .children = &.{.{ .kind = "DeclRefExpr", .name = "h", .ty = "uint", .start = 37, .stop = 38 }} };
+    const arr_sub: N = .{ .kind = "ArraySubscriptExpr", .start = 33, .stop = 39, .children = &.{ arr_decay, arr_idx } };
+    try expect("arr", try ctx.expr(arr_sub));
+    // A value cast on the array base is not decay and fails closed.
+    try rejects(error.UnverifiedNode, ctx.expr(.{ .kind = "ArraySubscriptExpr", .start = 33, .stop = 39, .children = &.{ .{ .kind = "ImplicitCastExpr", .cast = "FloatingCast", .children = &.{.{ .kind = "DeclRefExpr", .name = "arr" }} }, arr_idx } }));
+    // Implicit float->half stays unverified with the cast kind recorded.
+    var failure: m.Failure = .{};
+    var c2 = ctx;
+    c2.failure = &failure;
+    try rejects(error.UnverifiedNode, c2.expr(.{ .kind = "ImplicitCastExpr", .cast = "FloatingCast", .ty = "half", .line = 7, .children = &.{arg_lvalue} }));
+    try expect("ImplicitCastExpr", failure.kind);
+    try std.testing.expectEqual(@as(usize, 7), failure.line);
+    // An if_cond condition must lower; an unlowerable condition stays unverified.
+    const branch_cond: N = .{ .kind = "BinaryOperator", .op = "==", .ty = "bool", .start = 39, .stop = 49, .children = &.{ .{ .kind = "DeclRefExpr", .name = "missing", .ty = "int" }, .{ .kind = "IntegerLiteral", .value = "1", .ty = "int" } } };
+    const body_assign: N = .{ .kind = "BinaryOperator", .op = "=", .ty = "float", .start = 22, .stop = 23, .children = &.{ .{ .kind = "DeclRefExpr", .name = "x", .ty = "float", .start = 22, .stop = 23 }, arg_lvalue } };
+    const branch: N = .{ .kind = "IfStmt", .is_constexpr = true, .children = &.{ branch_cond, body_assign } };
+    var out2 = std.Io.Writer.Allocating.init(alloc);
+    try rejects(error.UnverifiedNode, c2.terms(&out2.writer, &branch, &.{.{ .lhs = "x", .op = "=", .name = "step", .args = "x", .if_cond = "missing==1" }}));
 }

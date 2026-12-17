@@ -69,6 +69,15 @@ jobs:
             template <typename T>
             T operator()(T a, T b) thread { return a + b; }
           };
+          inline float helper_call(float x) {
+            return metal::precise::rsqrt(x);
+          }
+          inline float helper_index(device const float* x_row, uint h) {
+            return x_row[h];
+          }
+          inline half helper_half(float x) {
+            return x;
+          }
           MSL
           rows=$(bash dump.sh --kernels --prelude "$tmp/pre.h" --file demo.h "$tmp/demo.h")
           echo "$rows"
@@ -83,13 +92,14 @@ jobs:
           inst=$(bash dump.sh --prelude "$tmp/pre.h" --instantiate 'template [[kernel]] decltype(demo_ns::tpl_k<bfloat, 2>) demo_ns::tpl_k<bfloat, 2>;' --select '["tpl_k"]' "$tmp/demo.h")
           printf '%s\n' "$inst" | jq -s -e 'length >= 1 and any(.[]; .name == "tpl_k")'
           # End-to-end extraction of switch-case return + functor struct operator().
-          bash dump.sh --prelude "$tmp/pre.h" --select '["helper_sw","AddOp"]' "$tmp/demo.h" > "$tmp/extract.json"
+          bash dump.sh --prelude "$tmp/pre.h" --select '["helper_sw","AddOp","helper_call","helper_index"]' "$tmp/demo.h" > "$tmp/extract.json"
           cat > "$tmp/spec.json" <<'JSON'
           {
             "lean_output": "Extracted.lean",
             "alg_type": "OpAlg α",
             "spellings": [{"from": "1.0f", "to": "op.one"}, {"from": "2.0f", "to": "op.two"}],
             "casts": [{"ty": "float", "field": "toF32"}, {"ty": "uint", "field": "toU32"}],
+            "calls": [{"name": "metal::precise::rsqrt", "arity": 1, "field": "preciseRsqrt", "qualified": true}],
             "declarations": [
               {
                 "name": "helper_sw",
@@ -106,6 +116,20 @@ jobs:
                 "rules": [
                   {"op": "return", "name": "addOp", "args": "a b"}
                 ]
+              },
+              {
+                "name": "helper_call",
+                "leaves": [{"from": "x", "to": "x"}],
+                "rules": [
+                  {"op": "return", "name": "callTerm", "args": "x"}
+                ]
+              },
+              {
+                "name": "helper_index",
+                "leaves": [{"from": "x_row[h]", "to": "row"}],
+                "rules": [
+                  {"op": "return", "name": "indexTerm", "args": "row"}
+                ]
               }
             ]
           }
@@ -116,7 +140,29 @@ jobs:
           grep -Fq 'def swCase2 (op : OpAlg α) (x : α) := (op.mul (op.toF32 x) op.two)' "$tmp/Extracted.lean"
           grep -Fq 'def swDefault (op : OpAlg α) (x : α) := (op.toF32 x)' "$tmp/Extracted.lean"
           grep -Fq 'def addOp (op : OpAlg α) (a b : α) := (op.add a b)' "$tmp/Extracted.lean"
+          grep -Fq 'def callTerm (op : OpAlg α) (x : α) := (op.preciseRsqrt (op.toF32 x))' "$tmp/Extracted.lean"
+          grep -Fq 'def indexTerm (op : OpAlg α) (row : α) := (op.toF32 row)' "$tmp/Extracted.lean"
           # An unhandled branch arm must fail closed, not silently pass.
           jq '(.declarations[0].rules) |= map(select(.case_label != "default"))' "$tmp/spec.json" > "$tmp/spec-missing.json"
           if zig run extract.zig -- "$tmp/spec-missing.json" "$tmp" "$tmp/demo.h" "$tmp/extract.json" 2> "$tmp/missing.err"; then exit 1; fi
           grep -Fq 'unverified(DefaultStmt,' "$tmp/missing.err"
+          # A real Metal implicit float->half cast is not stripped: it fails closed without a half rule.
+          bash dump.sh --prelude "$tmp/pre.h" --select '["helper_half"]' "$tmp/demo.h" > "$tmp/half.json"
+          cat > "$tmp/spec-half.json" <<'JSON'
+          {
+            "lean_output": "Half.lean",
+            "alg_type": "OpAlg α",
+            "casts": [{"ty": "float", "field": "toF32"}],
+            "declarations": [
+              {
+                "name": "helper_half",
+                "leaves": [{"from": "x", "to": "x"}],
+                "rules": [
+                  {"op": "return", "name": "halfTerm", "args": "x"}
+                ]
+              }
+            ]
+          }
+          JSON
+          if zig run extract.zig -- "$tmp/spec-half.json" "$tmp" "$tmp/demo.h" "$tmp/half.json" 2> "$tmp/half.err"; then exit 1; fi
+          grep -Fq 'unverified(ImplicitCastExpr,' "$tmp/half.err"
